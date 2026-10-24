@@ -5,205 +5,46 @@ from __future__ import annotations
 import argparse
 import codecs
 import contextlib
-import dataclasses
 import os
 import re
 import select
-import shlex
 import signal
-import subprocess
 import sys
 import termios
 import tty
-import unicodedata
+
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from tmux_goto.text import (
+    abbreviate_path,
+    format_title_display,
+    sanitize_text,
+    string_width,
+    truncate_to_width,
+    truncate_with_ellipsis,
+)
+from tmux_goto.tree import (
+    Node,
+    RawPaneRecord,
+    build_tree_nodes,
+    filter_tree_nodes,
+    jump_session_next,
+    jump_session_prev,
+    jump_window_next,
+    jump_window_prev,
+)
+from tmux_goto.tmux import (
+    display_client_message,
+    load_pane_records,
+    parse_raw_records,
+    queue_picker_handoff,
+    set_picker_border,
+    target_pane_id,
+)
 
 MOUSE_REGEX = re.compile(r"^\x1b\[<(\d+);(\d+);(\d+)([Mm])")
-
-LIST_PANES_FORMAT = (
-    "#{q/s:session_id} "
-    "#{q/s:session_name} "
-    "#{q/s:session_windows} "
-    "#{q/s:window_id} "
-    "#{q/s:window_index} "
-    "''#{q/s:window_name} "
-    "#{q/s:window_active} "
-    "#{q/s:pane_id} "
-    "#{q/s:pane_index} "
-    "''#{q/s:pane_title} "
-    "''#{q/s:pane_current_command} "
-    "''#{q/s:pane_current_path} "
-    "#{q/s:pane_active} "
-    "#{q/s:pane_modal_flag} "
-    "''#{q/s:window_modal_pane} "
-    "''#{O/w:#{?#{==:#{option_name},@window_name},#{q/s:option_value},}} "
-    "''#{O/p:#{?#{==:#{option_name},@pane_name},#{q/s:option_value},}} "
-    "#{q/s:pane_zoomed_flag} "
-    "#{q/s:pane_synchronized}"
-)
-TOTAL_FIELDS = 19
-
-
-@dataclasses.dataclass(slots=True)
-class RawPaneRecord:
-    session_id: str
-    session_name: str
-    session_windows: int
-    window_id: str
-    window_index: int
-    window_name: str
-    window_active: int
-    pane_id: str
-    pane_index: int
-    pane_title: str
-    pane_current_command: str
-    pane_current_path: str
-    pane_active: int
-    pane_modal_flag: int
-    window_modal_pane: str
-    window_custom_name: str
-    pane_custom_name: str
-    pane_zoomed_flag: int = 0
-    pane_synchronized: int = 0
-
-
-@dataclasses.dataclass(slots=True)
-class Node:
-    node_type: str  # 'session' | 'window' | 'pane'
-    key: tuple
-    session_id: str
-    session_name: str
-    window_id: str
-    window_index: int
-    pane_id: str
-    pane_index: int
-    target: str
-    target_pane_id: str
-    display_name: str
-    original_name: str
-    process: str
-    path: str
-    location: str
-    is_active_window: bool = False
-    is_active_pane: bool = False
-    is_direct_match: bool = True
-    prefix: str = ""
-    label: str = ""
-    tree_index: str = ""
-    main_name: str = ""
-    is_current_location: bool = False
-    is_zoomed: bool = False
-    is_sync: bool = False
-    show_process: str = ""
-    count_or_path: str = ""
-    custom_name: str = ""
-
-
-def format_title_display(custom_name: str, orig_title: str) -> str:
-    """options 설정 이름과 tmux 타이틀을 목록처럼 '@custom (orig)' 형태로 결합한다."""
-    clean_custom = sanitize_text(custom_name).strip()
-    clean_orig = sanitize_text(orig_title).strip()
-    if clean_custom:
-        if clean_orig and clean_orig != clean_custom:
-            return f"@{clean_custom} ({clean_orig})"
-        return f"@{clean_custom}"
-    return clean_orig
-
-
-def sanitize_text(text: str) -> str:
-    """제어 문자를 공백으로 치환하거나 제거하여 터미널 출력을 정제한다."""
-    cleaned = []
-    for ch in text:
-        if ch in "\r\n\t":
-            cleaned.append(" ")
-        elif ord(ch) < 32 or ord(ch) == 127:
-            continue
-        else:
-            cleaned.append(ch)
-    return "".join(cleaned)
-
-
-def char_width(ch: str) -> int:
-    """단일 문자의 표시 폭(열 수)을 계산한다."""
-    if unicodedata.combining(ch) > 0 or unicodedata.category(ch).startswith("M"):
-        return 0
-    if unicodedata.east_asian_width(ch) in ("W", "F"):
-        return 2
-    return 1
-
-
-def string_width(s: str) -> int:
-    """문자열의 표시 폭(열 수)을 계산한다. ANSI escape sequence는 제외한다."""
-    total = 0
-    in_escape = False
-    for ch in s:
-        if ch == "\x1b":
-            in_escape = True
-            continue
-        if in_escape:
-            if ch.isalpha() or ch == "~":
-                in_escape = False
-            continue
-        total += char_width(ch)
-    return total
-
-
-def truncate_to_width(s: str, max_width: int) -> str:
-    """지정한 최대 표시 폭을 넘지 않도록 문자열을 자른다."""
-    if max_width <= 0:
-        return ""
-    cur_width = 0
-    result = []
-    in_escape = False
-    for ch in s:
-        if ch == "\x1b":
-            in_escape = True
-            result.append(ch)
-            continue
-        if in_escape:
-            result.append(ch)
-            if ch.isalpha() or ch == "~":
-                in_escape = False
-            continue
-        w = char_width(ch)
-        if cur_width + w > max_width:
-            break
-        cur_width += w
-        result.append(ch)
-    return "".join(result)
-
-
-def truncate_with_ellipsis(s: str, max_width: int) -> str:
-    """지정한 최대 표시 폭을 넘지 않도록 자르고 필요하면 말줄임표(…)를 붙인다."""
-    if max_width <= 0:
-        return ""
-    if string_width(s) <= max_width:
-        return s
-    ellipsis_w = char_width("…")
-    if max_width <= ellipsis_w:
-        return truncate_to_width("…", max_width)
-    return truncate_to_width(s, max_width - ellipsis_w) + "…"
-
-
-def abbreviate_path(path: str, max_width: int) -> str:
-    """말단 디렉터리를 우선 보존하여 '…/macOS/Setup'처럼 축약한다."""
-    if not path or max_width <= 0:
-        return ""
-    if string_width(path) <= max_width:
-        return path
-    parts = [p for p in path.split("/") if p]
-    if not parts:
-        return truncate_to_width(path, max_width)
-
-    cur = ""
-    for p in reversed(parts):
-        candidate = f"…/{p}{cur}" if cur else f"…/{p}"
-        if string_width(candidate) <= max_width:
-            cur = f"/{p}{cur}" if cur else f"/{p}"
-        else:
-            break
-    if cur:
-        return f"…{cur}"
-    return truncate_to_width(f"…/{parts[-1]}", max_width)
 
 
 def format_node_label(node: Node, show_process: bool, show_zs: bool) -> tuple[str, str]:
@@ -223,514 +64,6 @@ def format_node_label(node: Node, show_process: bool, show_zs: bool) -> tuple[st
         if show_process and node.show_process:
             auxiliary += f" · {truncate_with_ellipsis(node.show_process, 15)}"
     return main, auxiliary
-
-
-def parse_raw_records(
-    stdout: str, picker_pane_id: str, orig_window_id: str, orig_pane_id: str
-) -> list[RawPaneRecord]:
-    """list-panes 출력을 파싱하여 RawPaneRecord 목록을 반환한다."""
-    tokens = shlex.split(stdout, comments=False, posix=True)
-    if len(tokens) % TOTAL_FIELDS != 0:
-        raise ValueError(
-            f"출력 토큰 수({len(tokens)})가 기대 필드 수({TOTAL_FIELDS})의 배수가 아닙니다."
-        )
-
-    records: list[RawPaneRecord] = []
-    for i in range(0, len(tokens), TOTAL_FIELDS):
-        chunk = tokens[i : i + TOTAL_FIELDS]
-        session_id = chunk[0]
-        session_name = chunk[1]
-        session_windows = int(chunk[2])
-        window_id = chunk[3]
-        window_index = int(chunk[4])
-        window_name = chunk[5]
-        window_active = int(chunk[6])
-        pane_id = chunk[7]
-        pane_index = int(chunk[8])
-        pane_title = chunk[9]
-        pane_current_command = chunk[10]
-        pane_current_path = chunk[11]
-        pane_active = int(chunk[12])
-        pane_modal_flag = int(chunk[13])
-        window_modal_pane = chunk[14]
-        window_custom_name = chunk[15]
-        pane_custom_name = chunk[16]
-        pane_zoomed_flag = int(chunk[17])
-        pane_synchronized = int(chunk[18])
-
-        # 피커 자신 페인은 제외
-        if picker_pane_id and pane_id == picker_pane_id:
-            continue
-
-        # 호출한 윈도우에서는 원래 페인을 활성 페인으로 취급
-        if orig_window_id and window_id == orig_window_id:
-            pane_active = 1 if pane_id == orig_pane_id else 0
-            window_active = 1
-
-        records.append(
-            RawPaneRecord(
-                session_id=session_id,
-                session_name=session_name,
-                session_windows=session_windows,
-                window_id=window_id,
-                window_index=window_index,
-                window_name=window_name,
-                window_active=window_active,
-                pane_id=pane_id,
-                pane_index=pane_index,
-                pane_title=pane_title,
-                pane_current_command=pane_current_command,
-                pane_current_path=pane_current_path,
-                pane_active=pane_active,
-                pane_modal_flag=pane_modal_flag,
-                window_modal_pane=window_modal_pane,
-                window_custom_name=window_custom_name,
-                pane_custom_name=pane_custom_name,
-                pane_zoomed_flag=pane_zoomed_flag,
-                pane_synchronized=pane_synchronized,
-            )
-        )
-
-    return records
-
-
-def build_tree_nodes(
-    records: list[RawPaneRecord],
-    orig_session_id: str = "",
-    orig_window_id: str = "",
-    orig_pane_id: str = "",
-) -> list[Node]:
-    """파싱된 레코드를 기반으로 Session-Window-Pane 계층 구조 노드 목록을 생성한다."""
-    # 세션별 그룹화
-    # sessions[session_id] = { 'name': session_name, 'windows': { (session_id, window_id): [pane_record, ...] } }
-    sessions_order: list[str] = []
-    session_names: dict[str, str] = {}
-    windows_map: dict[str, dict[tuple[str, str], list[RawPaneRecord]]] = {}
-
-    for r in records:
-        if r.session_id not in session_names:
-            sessions_order.append(r.session_id)
-            session_names[r.session_id] = r.session_name
-            windows_map[r.session_id] = {}
-        w_key = (r.session_id, r.window_id)
-        if w_key not in windows_map[r.session_id]:
-            windows_map[r.session_id][w_key] = []
-        windows_map[r.session_id][w_key].append(r)
-
-    # 세션 정렬: 세션 이름순, 동률 시 세션 ID순
-    sorted_sessions = sorted(sessions_order, key=lambda sid: (session_names[sid], sid))
-
-    nodes: list[Node] = []
-
-    for sid in sorted_sessions:
-        s_name = session_names[sid]
-        w_items = list(windows_map[sid].items())
-        # 윈도우 정렬: window_index순, 동률 시 window_id순
-        sorted_windows = sorted(
-            w_items, key=lambda item: (item[1][0].window_index, item[1][0].window_id)
-        )
-
-        # 세션의 대표 활성 윈도우 및 대표 페인 찾기
-        session_active_window = None
-        for _, panes in sorted_windows:
-            if panes[0].window_active:
-                session_active_window = panes
-                break
-        if session_active_window is None and sorted_windows:
-            session_active_window = sorted_windows[0][1]
-
-        session_rep_pane: RawPaneRecord | None = None
-        if session_active_window:
-            for p in session_active_window:
-                if p.pane_active:
-                    session_rep_pane = p
-                    break
-            if session_rep_pane is None and session_active_window:
-                session_rep_pane = session_active_window[0]
-
-        session_target = (
-            f"{sid}:{session_rep_pane.window_id}.{session_rep_pane.pane_id}"
-            if session_rep_pane
-            else f"{sid}:0.0"
-        )
-        session_target_pane = session_rep_pane.pane_id if session_rep_pane else ""
-        session_proc = session_rep_pane.pane_current_command if session_rep_pane else ""
-        session_path = session_rep_pane.pane_current_path if session_rep_pane else ""
-        session_loc = (
-            f"{s_name}:{session_rep_pane.window_index}.{session_rep_pane.pane_index}"
-            if session_rep_pane
-            else f"{s_name}:0.0"
-        )
-
-        num_windows = len(sorted_windows)
-        win_word = "window" if num_windows == 1 else "windows"
-        session_label = f"● {sanitize_text(s_name)} [{num_windows} {win_word}]"
-
-        session_node = Node(
-            node_type="session",
-            key=("session", sid),
-            session_id=sid,
-            session_name=s_name,
-            window_id=session_rep_pane.window_id if session_rep_pane else "",
-            window_index=session_rep_pane.window_index if session_rep_pane else 0,
-            pane_id=session_rep_pane.pane_id if session_rep_pane else "",
-            pane_index=session_rep_pane.pane_index if session_rep_pane else 0,
-            target=session_target,
-            target_pane_id=session_target_pane,
-            display_name=s_name,
-            original_name=s_name,
-            process=session_proc,
-            path=session_path,
-            location=session_loc,
-            label=session_label,
-            prefix="",
-            tree_index="●",
-            main_name=sanitize_text(s_name),
-            is_current_location=False,
-            is_zoomed=False,
-            is_sync=False,
-            show_process="",
-            count_or_path=f"{num_windows} {win_word}",
-        )
-        nodes.append(session_node)
-
-        # 윈도우 및 페인 노드 생성
-        for w_idx, ((_, wid), panes) in enumerate(sorted_windows):
-            is_last_window = w_idx == len(sorted_windows) - 1
-            w_prefix = "  └─ " if is_last_window else "  ├─ "
-            pane_base_indent = "     " if is_last_window else "  │  "
-
-            # 윈도우 표시 이름 계산: local custom name 우선 (빈 문자열이 아니면 공백 포함 보존)
-            raw_w = panes[0]
-            w_display = (
-                raw_w.window_custom_name if raw_w.window_custom_name != "" else raw_w.window_name
-            )
-
-            # 페인 정렬: pane_index순, 동률 시 pane_id순
-            sorted_panes = sorted(panes, key=lambda p: (p.pane_index, p.pane_id))
-
-            # 윈도우 대표 활성 페인 찾기
-            win_rep_pane = None
-            for p in sorted_panes:
-                if p.pane_active:
-                    win_rep_pane = p
-                    break
-            if win_rep_pane is None and sorted_panes:
-                win_rep_pane = sorted_panes[0]
-
-            win_target = f"{sid}:{wid}.{win_rep_pane.pane_id}" if win_rep_pane else f"{sid}:{wid}.0"
-            win_target_pane = win_rep_pane.pane_id if win_rep_pane else ""
-            win_proc = win_rep_pane.pane_current_command if win_rep_pane else ""
-            win_path = win_rep_pane.pane_current_path if win_rep_pane else ""
-            win_loc = (
-                f"{s_name}:{raw_w.window_index}.{win_rep_pane.pane_index}"
-                if win_rep_pane
-                else f"{s_name}:{raw_w.window_index}.0"
-            )
-
-            active_mark = "*" if raw_w.window_active else ""
-            win_label = f"{raw_w.window_index}: {sanitize_text(w_display)}{active_mark}"
-
-            has_custom_w = raw_w.window_custom_name != ""
-            clean_orig_w = sanitize_text(raw_w.window_name)
-            if has_custom_w:
-                w_main = f"@{sanitize_text(raw_w.window_custom_name)}"
-            else:
-                w_main = clean_orig_w
-
-            num_panes = len(sorted_panes)
-            pane_word = "pane" if num_panes == 1 else "panes"
-
-            win_node = Node(
-                node_type="window",
-                key=("window", sid, wid),
-                session_id=sid,
-                session_name=s_name,
-                window_id=wid,
-                window_index=raw_w.window_index,
-                pane_id=win_rep_pane.pane_id if win_rep_pane else "",
-                pane_index=win_rep_pane.pane_index if win_rep_pane else 0,
-                target=win_target,
-                target_pane_id=win_target_pane,
-                display_name=w_display,
-                original_name=raw_w.window_name,
-                process=win_proc,
-                path=win_path,
-                location=win_loc,
-                is_active_window=bool(raw_w.window_active),
-                prefix=w_prefix,
-                label=win_label,
-                tree_index=f"{w_prefix}{raw_w.window_index}:",
-                main_name=w_main,
-                is_current_location=False,
-                is_zoomed=False,
-                is_sync=False,
-                show_process="",
-                count_or_path=f"{num_panes} {pane_word}",
-                custom_name=raw_w.window_custom_name,
-            )
-            nodes.append(win_node)
-
-            for p_idx, p in enumerate(sorted_panes):
-                is_last_pane = p_idx == len(sorted_panes) - 1
-                p_prefix = f"{pane_base_indent}└─ " if is_last_pane else f"{pane_base_indent}├─ "
-
-                p_display = (
-                    p.pane_custom_name if p.pane_custom_name != "" else p.pane_current_command
-                )
-                p_label = f"{raw_w.window_index}.{p.pane_index}: {sanitize_text(p_display)}"
-                p_target = f"{sid}:{wid}.{p.pane_id}"
-                p_loc = f"{s_name}:{raw_w.window_index}.{p.pane_index}"
-
-                clean_cmd = sanitize_text(p.pane_current_command)
-                has_custom_p = p.pane_custom_name != ""
-                clean_custom_p = sanitize_text(p.pane_custom_name) if has_custom_p else ""
-
-                if has_custom_p:
-                    p_main = f"@{clean_custom_p}"
-                else:
-                    p_main = clean_cmd
-
-                # 목록 이름에 이미 같은 프로세스가 있으면 생략한다. Title은 선택 상세에 표시한다.
-                if not has_custom_p or clean_cmd == clean_custom_p:
-                    show_proc = ""
-                else:
-                    show_proc = clean_cmd
-
-                is_curr_loc = bool(
-                    orig_session_id
-                    and orig_window_id
-                    and orig_pane_id
-                    and sid == orig_session_id
-                    and wid == orig_window_id
-                    and p.pane_id == orig_pane_id
-                )
-
-                pane_node = Node(
-                    node_type="pane",
-                    key=("pane", sid, wid, p.pane_id),
-                    session_id=sid,
-                    session_name=s_name,
-                    window_id=wid,
-                    window_index=raw_w.window_index,
-                    pane_id=p.pane_id,
-                    pane_index=p.pane_index,
-                    target=p_target,
-                    target_pane_id=p.pane_id,
-                    display_name=p_display,
-                    original_name=p.pane_title,
-                    process=clean_cmd,
-                    path=p.pane_current_path,
-                    location=p_loc,
-                    prefix=p_prefix,
-                    label=p_label,
-                    tree_index=f"{p_prefix}{raw_w.window_index}.{p.pane_index}:",
-                    main_name=p_main,
-                    is_active_window=bool(raw_w.window_active),
-                    is_current_location=is_curr_loc,
-                    is_active_pane=bool(p.pane_active),
-                    is_zoomed=bool(p.pane_zoomed_flag),
-                    is_sync=bool(p.pane_synchronized),
-                    show_process=show_proc,
-                    count_or_path=sanitize_text(p.pane_current_path),
-                    custom_name=p.pane_custom_name,
-                )
-                nodes.append(pane_node)
-
-    return nodes
-
-
-def filter_tree_nodes(
-    all_nodes: list[Node], raw_records_map: dict[str, RawPaneRecord], query: str
-) -> list[Node]:
-    """검색어에 따라 일치하는 노드와 조상 컨텍스트 노드만 추출하고 트리 기호를 재계산한다."""
-    if not query:
-        # 빈 검색어는 전체 노드 그대로 반환
-        return all_nodes
-
-    q = query.casefold()
-
-    # 노드별 직접 매칭 여부 판정
-    direct_match_keys = set()
-    for n in all_nodes:
-        matched = False
-        if n.node_type == "session":
-            matched = q in n.session_name.casefold()
-        elif n.node_type == "window":
-            matched = q in n.display_name.casefold() or q in n.original_name.casefold()
-        elif n.node_type == "pane":
-            rec = raw_records_map.get(n.pane_id)
-            pane_title = rec.pane_title if rec else ""
-            matched = (
-                q in n.display_name.casefold()
-                or q in pane_title.casefold()
-                or q in n.process.casefold()
-                or q in n.path.casefold()
-            )
-        if matched:
-            direct_match_keys.add(n.key)
-
-    # 포함할 노드 키와 그 조상 키 식별
-    included_keys = set()
-    for key in direct_match_keys:
-        included_keys.add(key)
-        k_type = key[0]
-        if k_type == "pane":
-            _, sid, wid, _ = key
-            included_keys.add(("window", sid, wid))
-            included_keys.add(("session", sid))
-        elif k_type == "window":
-            _, sid, _ = key
-            included_keys.add(("session", sid))
-
-    # 포함된 노드 필터링
-    filtered: list[Node] = []
-    for n in all_nodes:
-        if n.key in included_keys:
-            # 복사하여 is_direct_match 설정
-            new_node = dataclasses.replace(
-                n,
-                is_direct_match=(n.key in direct_match_keys),
-            )
-            filtered.append(new_node)
-
-    # 트리 연결 기호 재계산: 결과 목록에 남은 자식 기준으로 다시 계산
-    # 구조: sessions -> windows -> panes
-    res_sessions: dict[str, list[Node]] = {}
-    res_windows: dict[tuple[str, str], list[Node]] = {}
-    session_nodes_map: dict[str, Node] = {}
-    window_nodes_map: dict[tuple[str, str], Node] = {}
-
-    for n in filtered:
-        if n.node_type == "session":
-            res_sessions[n.session_id] = []
-            session_nodes_map[n.session_id] = n
-        elif n.node_type == "window":
-            w_k = (n.session_id, n.window_id)
-            if n.session_id in res_sessions:
-                res_sessions[n.session_id].append(n)
-            res_windows[w_k] = []
-            window_nodes_map[w_k] = n
-        elif n.node_type == "pane":
-            w_k = (n.session_id, n.window_id)
-            if w_k in res_windows:
-                res_windows[w_k].append(n)
-
-    result_nodes: list[Node] = []
-    for sid, w_nodes in res_sessions.items():
-        s_node = session_nodes_map[sid]
-        result_nodes.append(dataclasses.replace(s_node, prefix="", tree_index="●"))
-        for w_idx, w_node in enumerate(w_nodes):
-            is_last_w = w_idx == len(w_nodes) - 1
-            w_prefix = "  └─ " if is_last_w else "  ├─ "
-            pane_indent = "     " if is_last_w else "  │  "
-            result_nodes.append(
-                dataclasses.replace(
-                    w_node,
-                    prefix=w_prefix,
-                    tree_index=f"{w_prefix}{w_node.window_index}:",
-                )
-            )
-
-            w_k = (w_node.session_id, w_node.window_id)
-            p_nodes = res_windows.get(w_k, [])
-            for p_idx, p_node in enumerate(p_nodes):
-                is_last_p = p_idx == len(p_nodes) - 1
-                p_prefix = f"{pane_indent}└─ " if is_last_p else f"{pane_indent}├─ "
-                result_nodes.append(
-                    dataclasses.replace(
-                        p_node,
-                        prefix=p_prefix,
-                        tree_index=f"{p_prefix}{w_node.window_index}.{p_node.pane_index}:",
-                    )
-                )
-
-    return result_nodes
-
-
-# =============================================================================
-# 탐색 점프 함수
-# =============================================================================
-
-
-def jump_window_next(nodes: list[Node], current_index: int) -> int:
-    """소속 윈도우의 다음 윈도우 헤더로 이동한다."""
-    if not nodes or current_index < 0:
-        return current_index
-    cur_node = nodes[current_index]
-
-    if cur_node.node_type == "session":
-        # 세션 헤더: 해당 세션의 첫 윈도우 헤더로 이동
-        for i in range(current_index + 1, len(nodes)):
-            n = nodes[i]
-            if n.session_id != cur_node.session_id:
-                break
-            if n.node_type == "window":
-                return i
-        return current_index
-
-    # 윈도우 또는 페인 행: 소속 윈도우의 다음 윈도우 헤더
-    # 전체 윈도우 헤더 중 현재 소속 윈도우보다 뒤에 위치한 첫 윈도우 헤더
-    cur_win_key = (cur_node.session_id, cur_node.window_id)
-    passed_cur_win = False
-    for i, n in enumerate(nodes):
-        if n.node_type == "window":
-            if (n.session_id, n.window_id) == cur_win_key:
-                passed_cur_win = True
-            elif passed_cur_win:
-                return i
-    return current_index
-
-
-def jump_window_prev(nodes: list[Node], current_index: int) -> int:
-    """소속 윈도우의 이전 윈도우 헤더로 이동한다."""
-    if not nodes or current_index < 0:
-        return current_index
-    cur_node = nodes[current_index]
-
-    if cur_node.node_type == "session":
-        # 세션 헤더: 이전 세션의 마지막 윈도우 헤더로 이동
-        last_prev_win = None
-        for i in range(current_index - 1, -1, -1):
-            n = nodes[i]
-            if n.session_id != cur_node.session_id and n.node_type == "window":
-                last_prev_win = i
-                break
-        return last_prev_win if last_prev_win is not None else current_index
-
-    # 윈도우 또는 페인 행: 소속 윈도우의 이전 윈도우 헤더
-    cur_win_key = (cur_node.session_id, cur_node.window_id)
-    prev_win_index = None
-    for i, n in enumerate(nodes):
-        if n.node_type == "window":
-            if (n.session_id, n.window_id) == cur_win_key:
-                break
-            prev_win_index = i
-    return prev_win_index if prev_win_index is not None else current_index
-
-
-def jump_session_next(nodes: list[Node], current_index: int) -> int:
-    """소속 세션의 다음 세션 헤더로 이동한다."""
-    if not nodes or current_index < 0:
-        return current_index
-    cur_sid = nodes[current_index].session_id
-    for i in range(current_index + 1, len(nodes)):
-        if nodes[i].node_type == "session" and nodes[i].session_id != cur_sid:
-            return i
-    return current_index
-
-
-def jump_session_prev(nodes: list[Node], current_index: int) -> int:
-    """소속 세션의 이전 세션 헤더로 이동한다."""
-    if not nodes or current_index < 0:
-        return current_index
-    cur_sid = nodes[current_index].session_id
-    last_prev_session = None
-    for i in range(current_index - 1, -1, -1):
-        if nodes[i].node_type == "session" and nodes[i].session_id != cur_sid:
-            last_prev_session = i
-            break
-    return last_prev_session if last_prev_session is not None else current_index
 
 
 # =============================================================================
@@ -772,38 +105,10 @@ class TmuxGotoPicker:
     def fetch_data(self) -> None:
         """tmux 서버에서 list-panes 메타데이터를 수집하고 모델을 구성한다."""
         if self.picker_pane_id:
-            subprocess.run(
-                [
-                    "tmux",
-                    "-S",
-                    self.socket_path,
-                    "set-option",
-                    "-p",
-                    "-t",
-                    self.picker_pane_id,
-                    "pane-border-format",
-                    "tmux Go to",
-                ],
-                check=False,
-            )
+            set_picker_border(self.socket_path, self.picker_pane_id)
 
-        cmd = [
-            "tmux",
-            "-S",
+        records = load_pane_records(
             self.socket_path,
-            "list-panes",
-            "-a",
-            "-F",
-            LIST_PANES_FORMAT,
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
-        if result.returncode != 0:
-            raise RuntimeError(
-                f"tmux list-panes 실패 (code {result.returncode}): {result.stderr.strip()}"
-            )
-
-        records = parse_raw_records(
-            result.stdout,
             self.picker_pane_id,
             self.orig_window_id,
             self.orig_pane_id,
@@ -1098,31 +403,13 @@ class TmuxGotoPicker:
     def perform_handoff(self, target_node: Node) -> None:
         """선택된 노드로 tmux handoff(피커 제거 후 전환)를 수행한다."""
         # 1. 대상 존재 여부 확인
-        check_cmd = [
-            "tmux",
-            "-S",
-            self.socket_path,
-            "display-message",
-            "-p",
-            "-t",
-            target_node.target,
-            "#{pane_id}",
-        ]
-        check_res = subprocess.run(check_cmd, capture_output=True, text=True, check=False)
-        if check_res.returncode != 0 or not check_res.stdout.strip():
+        if not target_pane_id(self.socket_path, target_node.target):
             # 대상 검증 실패
             self.restore_terminal()
-            subprocess.run(
-                [
-                    "tmux",
-                    "-S",
-                    self.socket_path,
-                    "display-message",
-                    "-c",
-                    self.client_tty,
-                    "이동 대상이 존재하지 않습니다.",
-                ],
-                check=False,
+            display_client_message(
+                self.socket_path,
+                self.client_tty,
+                "이동 대상이 존재하지 않습니다.",
             )
             sys.exit(1)
 
@@ -1130,27 +417,11 @@ class TmuxGotoPicker:
         self.restore_terminal()
 
         # 3. 비동기 handoff 등록
-        kill_cmd = shlex.join(
-            ["tmux", "-S", self.socket_path, "kill-pane", "-t", self.picker_pane_id]
-        )
-        switch_cmd = shlex.join(
-            [
-                "tmux",
-                "-S",
-                self.socket_path,
-                "switch-client",
-                "-Z",
-                "-c",
-                self.client_tty,
-                "-t",
-                target_node.target,
-            ]
-        )
-        handoff_script = f"{kill_cmd} 2>/dev/null; {switch_cmd}"
-
-        subprocess.run(
-            ["tmux", "-S", self.socket_path, "run-shell", "-b", handoff_script],
-            check=False,
+        queue_picker_handoff(
+            self.socket_path,
+            self.picker_pane_id,
+            self.client_tty,
+            target_node.target,
         )
         sys.exit(0)
 
