@@ -65,6 +65,8 @@ PICKER = SimpleNamespace(
 def node_payload(node):
     payload = dataclasses.asdict(node)
     payload["key"] = list(node.key)
+    # Bell marks are applied by the picker after the tree is built.
+    payload.pop("has_bell")
     return payload
 
 
@@ -155,6 +157,7 @@ class PickerBaselineTest(unittest.TestCase):
             [node.session_name for node in self.nodes if node.node_type == "session"],
             ["alpha", "mid", "zeta"],
         )
+        self.assertTrue(all(node.has_bell is False for node in self.nodes))
         self.assertEqual([node_payload(node) for node in self.nodes], self.expected["nodes"])
 
         by_key = {node.key: node for node in self.nodes}

@@ -10,6 +10,7 @@ import io
 import json
 import os
 import pty
+import re
 import signal
 import struct
 import subprocess
@@ -33,7 +34,7 @@ if str(ROOT) not in sys.path:
 from tmux_goto.cli import main
 from tmux_goto.text import string_width
 from tmux_goto.tmux import parse_raw_records
-from tmux_goto.tree import Node, filter_tree_nodes
+from tmux_goto.tree import Node, RawPaneRecord, filter_tree_nodes
 from tmux_goto.ui.app import PickerApp
 from tmux_goto.ui.input import InputDecoder, Key, Mouse
 from tmux_goto.ui.render import (
@@ -110,6 +111,65 @@ def app_from_fixture() -> PickerApp:
     )
     app.load_records(records)
     return app
+
+
+def _record(**overrides) -> RawPaneRecord:
+    values = {
+        "session_id": "$1",
+        "session_name": "alpha",
+        "session_windows": 1,
+        "window_id": "@1",
+        "window_index": 0,
+        "window_name": "shell",
+        "window_active": 1,
+        "pane_id": "%1",
+        "pane_index": 0,
+        "pane_title": "title",
+        "pane_current_command": "sleep",
+        "pane_current_path": "/tmp/short",
+        "pane_active": 1,
+        "pane_modal_flag": 0,
+        "window_modal_pane": "",
+        "window_custom_name": "",
+        "pane_custom_name": "",
+    }
+    values.update(overrides)
+    return RawPaneRecord(**values)
+
+
+def _strip_controls(text: str) -> str:
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z~]", "", text)
+
+
+def _plain_lines(frame: str) -> list[str]:
+    return [line for line in _strip_controls(frame).split("\r\n") if line]
+
+
+class _PipeStdin:
+    def __init__(self, fd: int):
+        self._fd = fd
+
+    def fileno(self) -> int:
+        return self._fd
+
+
+class _LoopTerminal:
+    def __init__(self, stdin):
+        self.stdin = stdin
+        self.frames: list[str] = []
+        self.resized = False
+
+    def setup(self) -> None:
+        return None
+
+    def restore(self) -> None:
+        return None
+
+    def size(self) -> tuple[int, int]:
+        return 80, 24
+
+    def write(self, text: str) -> None:
+        self.frames.append(text)
 
 
 class _Screen:
@@ -498,6 +558,489 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(fit_viewport(11, 10, 0, 10), (10, 5))
         self.assertEqual(fit_viewport(11, 4, 5, 10), (4, 4))
         self.assertEqual(fit_viewport(11, 5, 5, 10), (5, 5))
+
+    def test_bell_gutter_keeps_index_path_and_flags(self):
+        long_path = "/Users/hyogeun/Library/macOS/" + ("dir/" * 8) + "Setup"
+        pane = make_node(
+            has_bell=True,
+            main_name="한글",
+            display_name="한글",
+            is_zoomed=True,
+            is_sync=True,
+            show_process="nginx",
+            tree_index="0.0:",
+            count_or_path=long_path,
+            path=long_path,
+        )
+        quiet = make_node(
+            pane_id="%2",
+            key=("pane", "$1", "@1", "%2"),
+            pane_index=1,
+            tree_index="0.1:",
+            main_name="sleep",
+            has_bell=False,
+        )
+        session = make_node(
+            node_type="session",
+            key=("session", "$1"),
+            pane_id="%1",
+            tree_index="●",
+            main_name="alpha",
+            has_bell=True,
+        )
+        window = make_node(
+            node_type="window",
+            key=("window", "$1", "@1"),
+            pane_id="%1",
+            tree_index="0:",
+            main_name="shell",
+            is_active_window=True,
+            has_bell=True,
+        )
+        nodes = [session, window, pane, quiet]
+        wide = render_screen(view(nodes, current_index=2), 80, 16)
+        self.assertIn("Bell: pending", wide)
+        self.assertIn("\x1b[7m", wide)
+        marked = _plain_lines(wide)
+        bell_line = next(line for line in marked if "[!]" in line and "0.0:" in line)
+        quiet_line = next(line for line in marked if "0.1:" in line)
+        gutter = string_width("[!]")
+        self.assertEqual(bell_line.index("0.0:"), gutter)
+        self.assertEqual(quiet_line.index("0.1:"), gutter)
+        self.assertNotIn("[!]", quiet_line)
+        self.assertIn("한글", bell_line)
+        self.assertIn("[ZS]", bell_line)
+        self.assertIn("nginx", bell_line)
+        self.assertIn("Setup", bell_line)
+        for line in marked:
+            if line.startswith("●") or "●" in line:
+                self.assertNotIn("[!]", line)
+            if "shell" in line and "0:" in line:
+                self.assertNotIn("[!]", line)
+        self.assertTrue(all(string_width(line) <= 80 for line in marked))
+        selected = next(line for line in wide.split("\r\n") if "[!]" in line and "0.0:" in line)
+        self.assertLess(selected.index("\x1b[7m"), selected.index("[!]"))
+        plain_selected = _strip_controls(selected)
+        self.assertIn("[!]", plain_selected)
+        self.assertIn("0.0:", plain_selected)
+        self.assertIn("[ZS]", plain_selected)
+        self.assertIn("Setup", plain_selected)
+        self.assertEqual(string_width(plain_selected), 80)
+
+        narrow_nodes = [pane, quiet]
+        narrow = render_screen(view(narrow_nodes, current_index=0), 40, 12)
+        narrow_lines = _plain_lines(narrow)
+        narrow_bell = next(line for line in narrow_lines if "0.0:" in line)
+        narrow_quiet = next(line for line in narrow_lines if "0.1:" in line)
+        self.assertTrue(narrow_bell.startswith("[!]"))
+        self.assertEqual(narrow_bell.index("0.0:"), gutter)
+        self.assertEqual(narrow_quiet.index("0.1:"), gutter)
+        self.assertIn("Setup", narrow_bell)
+        self.assertNotIn("[ZS]", narrow_bell)
+        self.assertTrue(all(string_width(line) <= 40 for line in narrow_lines))
+        self.assertIn("[!]", _strip_controls(narrow))
+
+        flags = render_screen(view([pane], current_index=0), 61, 12)
+        flag_line = next(line for line in _plain_lines(flags) if "[!]" in line)
+        self.assertIn("0.0:", flag_line)
+        self.assertIn("[ZS]", flag_line)
+        self.assertIn("Setup", flag_line)
+        self.assertLessEqual(string_width(flag_line), 61)
+
+        session_only = render_screen(view([session], current_index=0), 80, 12)
+        self.assertNotIn("[!]", session_only)
+        self.assertNotIn("Bell: pending", session_only)
+        window_only = render_screen(view([window], current_index=0), 80, 12)
+        self.assertNotIn("[!]", window_only)
+        self.assertNotIn("Bell: pending", window_only)
+        clear = render_screen(view([quiet], current_index=0), 80, 12)
+        self.assertNotIn("[!]", clear)
+        self.assertNotIn("Bell: pending", clear)
+
+
+class BellRefreshTest(unittest.TestCase):
+    def test_split_escape_sequences_keep_the_input_idle_window(self):
+        for search in (False, True):
+            for prefix, suffix in ((b"\x1b", b"[A"), (b"\x1b[", b"A"), (b"\x1bO", b"A")):
+                with self.subTest(search=search, prefix=prefix):
+                    app, events, reads = self._run_timed_input(
+                        [(0.24, prefix), (0.27, suffix), (0.31, b"\x03")], search
+                    )
+                    self.assertEqual([name for _, name in events], ["up", "ctrl-c"])
+                    self.assertAlmostEqual(events[0][0], 0.27)
+                    self.assertEqual(app.current_index, 0)
+                    self.assertEqual(app.is_search_mode, search)
+                    self.assertEqual(app.search_query, "keep" if search else "")
+                    self.assertEqual(reads, [0.25])
+                    self.assertTrue(app.all_nodes[1].has_bell)
+
+    def test_each_split_chunk_restarts_the_input_idle_window(self):
+        app, events, reads = self._run_timed_input(
+            [(0.24, b"\x1b"), (0.27, b"["), (0.31, b"A"), (0.35, b"\x03")],
+            search=True,
+        )
+        self.assertEqual([name for _, name in events], ["up", "ctrl-c"])
+        self.assertAlmostEqual(events[0][0], 0.31)
+        self.assertTrue(app.is_search_mode)
+        self.assertEqual(app.search_query, "keep")
+        self.assertEqual(reads, [0.25])
+
+    def test_split_escape_sequences_survive_a_delayed_bell_read(self):
+        for search in (False, True):
+            for prefix, suffix in ((b"\x1b", b"[A"), (b"\x1b[", b"A"), (b"\x1bO", b"A")):
+                with self.subTest(search=search, prefix=prefix):
+                    app, events, reads = self._run_timed_input(
+                        [(0.24, prefix), (0.27, suffix), (0.4, b"\x03")],
+                        search,
+                        bell_read_duration=0.06,
+                    )
+                    self.assertEqual([name for _, name in events], ["up", "ctrl-c"])
+                    self.assertAlmostEqual(events[0][0], 0.31)
+                    self.assertEqual(app.current_index, 0)
+                    self.assertEqual(app.is_search_mode, search)
+                    self.assertEqual(app.search_query, "keep" if search else "")
+                    self.assertEqual(reads, [0.25])
+                    self.assertTrue(app.all_nodes[1].has_bell)
+
+    def test_lone_escape_expires_after_input_idle_not_the_bell_deadline(self):
+        for search in (False, True):
+            for duration, expected_at in ((0, 0.29), (0.02, 0.29), (0.06, 0.31)):
+                with self.subTest(search=search, bell_read_duration=duration):
+                    app, events, reads = self._run_timed_input(
+                        [(0.24, b"\x1b"), (0.4, b"\x03")],
+                        search,
+                        bell_read_duration=duration,
+                    )
+                    self.assertEqual(events[0][1], "esc")
+                    self.assertAlmostEqual(events[0][0], expected_at)
+                    self.assertEqual(reads, [0.25])
+                    self.assertFalse(app.is_search_mode)
+
+    def _run_timed_input(self, chunks, search, bell_read_duration=0):
+        """Run the event loop with a controlled clock and byte arrival times."""
+        now = 0.24
+        scheduled = list(chunks)
+        ready_chunk = []
+        events = []
+        reads = []
+        app = PickerApp("sock", "tty", "$1", "@1", "%1")
+        app.all_nodes = [
+            make_node(pane_id=f"%{index + 1}", key=("pane", "$1", "@1", f"%{index + 1}"))
+            for index in range(3)
+        ]
+        app.visible_nodes = list(app.all_nodes)
+        app.current_index = 1
+        app._bell_read_at = 0.0
+        if search:
+            app.begin_search()
+            app.search_query = "keep"
+        terminal = _LoopTerminal(_PipeStdin(0))
+        apply_key = app.apply_key
+
+        def select_input(stdin, _write, _error, timeout):
+            nonlocal now
+            self.assertTrue(scheduled, "the event loop did not stop after its last input")
+            self.assertGreaterEqual(timeout, 0)
+            arrival, chunk = scheduled[0]
+            if arrival <= now + timeout:
+                now = max(now, arrival)
+                ready_chunk.append(chunk)
+                scheduled.pop(0)
+                return stdin, [], []
+            now += timeout
+            return [], [], []
+
+        def reader(_socket):
+            nonlocal now
+            reads.append(now)
+            now += bell_read_duration
+            return {"%2"}
+
+        def dispatch(key):
+            events.append((now, key.name))
+            return apply_key(key)
+
+        with (
+            patch("tmux_goto.ui.app.time.monotonic", lambda: now),
+            patch("tmux_goto.ui.app.select.select", side_effect=select_input),
+            patch("tmux_goto.ui.app.os.read", side_effect=lambda *_args: ready_chunk.pop(0)),
+            patch("tmux_goto.ui.app.read_pending_bells", side_effect=reader),
+            patch.object(app, "apply_key", side_effect=dispatch),
+        ):
+            self.assertEqual(app.event_loop(terminal), 0)
+        return app, events, reads
+
+    def test_snapshot_and_refresh_keep_search_selection_and_topology(self):
+        expected, records = load_fixture()
+        caller = expected["caller"]
+        other = next(record.pane_id for record in records if record.pane_id != caller["pane_id"])
+        app = PickerApp("sock", "tty", caller["session_id"], caller["window_id"], caller["pane_id"])
+        pending = {other}
+
+        def reader(_socket):
+            calls.append(_socket)
+            return set(pending)
+
+        calls = []
+        with (
+            patch("tmux_goto.ui.app.cleanup_orphan_bells"),
+            patch("tmux_goto.ui.app.set_picker_border"),
+            patch("tmux_goto.ui.app.load_pane_records", return_value=records),
+            patch("tmux_goto.ui.app.read_pending_bells", side_effect=reader),
+        ):
+            app.fetch_data()
+        self.assertEqual(calls, ["sock"])
+        selected = app.visible_nodes[app.current_index]
+        self.assertEqual(
+            selected.key,
+            ("pane", caller["session_id"], caller["window_id"], caller["pane_id"]),
+        )
+        self.assertFalse(selected.has_bell)
+        self._assert_pane_bells(app.all_nodes, {other})
+        self._assert_pane_bells(app.visible_nodes, {other})
+
+        target = next(
+            index
+            for index, node in enumerate(app.visible_nodes)
+            if node.node_type == "pane" and node.pane_id != caller["pane_id"]
+        )
+        app.current_index = target
+        app.scroll_offset = min(target, 2)
+        moved = app.visible_nodes[target].key
+        self.assertNotEqual(moved, selected.key)
+        app.is_search_mode = True
+        app.search_query = "kept"
+        node_ids = [id(node) for node in app.all_nodes]
+        pending = {app.visible_nodes[target].pane_id}
+        screen = _Screen(80, 24)
+        app._terminal = screen
+        app._bell_read_at = 0
+        calls.clear()
+        with patch("tmux_goto.ui.app.read_pending_bells", side_effect=reader):
+            app._refresh_bells()
+        self.assertEqual(calls, ["sock"])
+        self.assertEqual([id(node) for node in app.all_nodes], node_ids)
+        self.assertEqual(app.visible_nodes[app.current_index].key, moved)
+        self.assertEqual(app.scroll_offset, min(target, 2))
+        self.assertEqual(app.search_query, "kept")
+        self.assertTrue(app.is_search_mode)
+        self._assert_pane_bells(app.all_nodes, {app.visible_nodes[target].pane_id})
+        self.assertTrue(screen.frames)
+        self.assertIn("[!]", screen.frames[-1])
+        self.assertIn("/ kept", screen.frames[-1])
+        self.assertIn("Bell: pending", screen.frames[-1])
+
+        frames = len(screen.frames)
+        calls.clear()
+        app._bell_read_at = 0
+        with patch("tmux_goto.ui.app.read_pending_bells", side_effect=reader):
+            app._refresh_bells()
+        self.assertEqual(calls, ["sock"])
+        self.assertEqual(len(screen.frames), frames)
+
+    def test_search_copies_and_linked_locations_share_pane_state(self):
+        records = [
+            _record(session_id="$1", session_name="alpha", pane_id="%1"),
+            _record(
+                session_id="$1",
+                session_name="alpha",
+                pane_id="%2",
+                pane_index=1,
+                pane_active=0,
+                pane_current_command="vim",
+            ),
+            _record(session_id="$2", session_name="beta", pane_id="%1"),
+            _record(
+                session_id="$2",
+                session_name="beta",
+                pane_id="%2",
+                pane_index=1,
+                pane_active=0,
+                pane_current_command="vim",
+            ),
+        ]
+        app = PickerApp("sock", "tty", "$1", "@1", "%1")
+        app.load_records(records)
+        self.assertGreaterEqual(
+            sum(1 for node in app.all_nodes if node.node_type == "pane" and node.pane_id == "%2"),
+            2,
+        )
+        app.begin_search()
+        app.search_query = "vim"
+        app.update_search()
+        originals = {id(node) for node in app.all_nodes}
+        self.assertTrue(app.visible_nodes)
+        self.assertTrue(all(id(node) not in originals for node in app.visible_nodes))
+        app.current_index = next(
+            index for index, node in enumerate(app.visible_nodes) if node.node_type == "pane"
+        )
+        app.scroll_offset = 0
+        selected = app.visible_nodes[app.current_index].key
+
+        self.assertFalse(app.apply_bell_state(set()))
+        self.assertTrue(app.apply_bell_state({"%2"}))
+        self.assertFalse(app.apply_bell_state({"%2"}))
+        for nodes in (app.all_nodes, app.visible_nodes):
+            self._assert_pane_bells(nodes, {"%2"})
+        self.assertEqual(app.search_query, "vim")
+        self.assertEqual(app.visible_nodes[app.current_index].key, selected)
+        self.assertEqual(app.scroll_offset, 0)
+        self.assertTrue(app.is_search_mode)
+
+        app.search_query = "vi"
+        app.update_search()
+        self._assert_pane_bells(app.visible_nodes, {"%2"})
+        self.assertTrue(app.apply_bell_state({"%99"}))
+        self.assertFalse(any(node.has_bell for node in app.all_nodes))
+        self.assertFalse(any(node.has_bell for node in app.visible_nodes))
+        self.assertEqual({id(node) for node in app.all_nodes}, originals)
+        self.assertEqual(len(app.all_nodes), len(originals))
+        app.apply_bell_state({"%2"})
+
+        with patch("tmux_goto.ui.app.read_pending_bells") as reader:
+            app.apply_key(Key("down"))
+            app.apply_key(Key("up"))
+            app.apply_key(Key("x"))
+            reader.assert_not_called()
+        self._assert_pane_bells(app.all_nodes, {"%2"})
+        self.assertEqual(app.search_query, "vix")
+
+    def test_refresh_interval_wakes_while_input_is_idle(self):
+        now = {"t": 50.0}
+        calls = []
+
+        def reader(_socket):
+            calls.append(now["t"])
+            return set()
+
+        app = PickerApp("sock", "tty", "$1", "@1", "%1")
+        app.all_nodes = [make_node()]
+        app.visible_nodes = list(app.all_nodes)
+        app._bell_read_at = 50.0
+        screen = _Screen(80, 24)
+        app._terminal = screen
+        with (
+            patch("tmux_goto.ui.app.time.monotonic", lambda: now["t"]),
+            patch("tmux_goto.ui.app.read_pending_bells", side_effect=reader),
+        ):
+            app._refresh_bells()
+            self.assertEqual(calls, [])
+            self.assertEqual(app._input_timeout(), 0.05)
+            now["t"] = 50.22
+            self.assertAlmostEqual(app._input_timeout(), 0.03)
+            now["t"] = 50.25
+            self.assertEqual(app._input_timeout(), 0.0)
+            app._refresh_bells()
+            self.assertEqual(calls, [50.25])
+            self.assertEqual(screen.frames, [])
+            now["t"] = 50.25
+            app._refresh_bells()
+            self.assertEqual(calls, [50.25])
+
+        read_fd, write_fd = os.pipe()
+        terminal = _LoopTerminal(_PipeStdin(read_fd))
+        live = PickerApp("sock", "tty", "$1", "@1", "%1")
+        live.all_nodes = [
+            make_node(node_type="session", key=("session", "$1"), tree_index="●", main_name="alpha"),
+            make_node(pane_id="%1", key=("pane", "$1", "@1", "%1"), tree_index="0.0:", main_name="one"),
+            make_node(
+                pane_id="%1",
+                key=("pane", "$2", "@9", "%1"),
+                session_id="$2",
+                tree_index="1.0:",
+                main_name="linked",
+            ),
+            make_node(pane_id="%2", key=("pane", "$1", "@1", "%2"), tree_index="0.1:", main_name="two"),
+            make_node(pane_id="%3", key=("pane", "$1", "@1", "%3"), tree_index="0.2:", main_name="three"),
+        ]
+        live.visible_nodes = list(live.all_nodes)
+        live.current_index = 1
+        live.scroll_offset = 0
+        live.is_search_mode = True
+        live.search_query = "keep"
+        live._bell_read_at = time.monotonic()
+        seen = []
+        errors = []
+
+        def live_reader(_socket):
+            seen.append(time.monotonic())
+            if len(seen) >= 2:
+                return {"%1"}
+            return set()
+
+        def run():
+            try:
+                live.event_loop(terminal)
+            except Exception as exc:
+                errors.append(exc)
+
+        started = time.monotonic()
+        worker = threading.Thread(target=run, daemon=True)
+        try:
+            with patch("tmux_goto.ui.app.read_pending_bells", side_effect=live_reader):
+                worker.start()
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline and not any(
+                    "[!]" in frame for frame in terminal.frames
+                ):
+                    time.sleep(0.02)
+                self.assertFalse(errors)
+                self.assertTrue(any("[!]" in frame for frame in list(terminal.frames)))
+                marked = next(frame for frame in terminal.frames if "[!]" in frame)
+                self.assertGreaterEqual(marked.count("[!]"), 2)
+                self.assertIn("/ keep", marked)
+                self.assertIn("Bell: pending", marked)
+                session_line = next(line for line in _plain_lines(marked) if "●" in line)
+                self.assertNotIn("[!]", session_line)
+                self.assertEqual(live.search_query, "keep")
+                self.assertEqual(live.visible_nodes[live.current_index].key, ("pane", "$1", "@1", "%1"))
+                self.assertEqual(live.scroll_offset, 0)
+                self.assertTrue(live.is_search_mode)
+                count = len(terminal.frames)
+                time.sleep(0.6)
+                self.assertEqual(len(terminal.frames), count)
+                elapsed = time.monotonic() - started
+                self.assertGreaterEqual(len(seen), 2)
+                self.assertLess(len(seen) / elapsed, 1 / 0.15)
+                os.write(write_fd, b"\x03")
+                worker.join(timeout=2)
+        finally:
+            if worker.is_alive():
+                os.write(write_fd, b"\x03")
+                worker.join(timeout=1)
+            os.close(read_fd)
+            os.close(write_fd)
+        self.assertFalse(errors)
+        self.assertFalse(worker.is_alive())
+
+    def test_a_failed_refresh_keeps_the_marks(self):
+        app = PickerApp("sock", "tty", "$1", "@1", "%1")
+        app.all_nodes = [make_node(has_bell=True)]
+        app.visible_nodes = list(app.all_nodes)
+        app._bell_read_at = 0
+
+        def reader(_socket):
+            raise RuntimeError("down")
+
+        with patch("tmux_goto.ui.app.read_pending_bells", side_effect=reader):
+            app._refresh_bells()
+        self.assertTrue(app.all_nodes[0].has_bell)
+
+    def test_readme_documents_the_border_fragment(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        fragment = "#{O/v:#{?#{==:#{option_name},@goto-bell-#{pane_id}},[!],}}"
+        self.assertIn(fragment, readme)
+        self.assertNotIn("O/s:", readme)
+        self.assertIn("does not set, save, or restore `pane-border-format`", readme)
+
+    def _assert_pane_bells(self, nodes, pending):
+        panes = [node for node in nodes if node.node_type == "pane"]
+        self.assertTrue(panes)
+        for node in nodes:
+            if node.node_type != "pane":
+                self.assertFalse(node.has_bell)
+            else:
+                self.assertEqual(node.has_bell, node.pane_id in pending)
 
 
 class TerminalRestoreTest(unittest.TestCase):

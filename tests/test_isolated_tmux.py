@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tmux_goto.bell import read_pending_bells, state_hooks
 from tmux_goto.text import string_width
 
 
@@ -189,6 +190,146 @@ class IsolatedTmuxPickerTest(unittest.TestCase):
             lambda: b"The move target no longer exists." in self.transcript,
             message=lambda: self.transcript[-800:],
         )
+
+    def test_bell_updates_during_search_without_refreshing_topology(self):
+        self._start_attached_client()
+        tty, caller, session_id, window_id = self._wait_client()
+        fragment = "#{O/v:#{?#{==:#{option_name},@goto-bell-#{pane_id}},[!],}}"
+        border_format = "MARK" + fragment + "END"
+        self.tmux("set-option", "-g", "pane-border-status", "top")
+        self.tmux("set-option", "-g", "pane-border-format", border_format)
+        self.tmux("set-option", "-g", "monitor-bell", "off")
+        for name, body in state_hooks():
+            self.tmux("set-hook", "-g", name, body)
+        shell = self.tmux(
+            "new-window",
+            "-d",
+            "-n",
+            "commands",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "--",
+            "sh",
+        ).stdout.strip()
+
+        picker = self._start_picker(caller, tty, session_id, window_id, caller)
+        self._picker_pane = picker
+        self._wait_capture(picker, "j/k: row")
+        self.assertEqual(
+            self.tmux("show-options", "-gv", "pane-border-format").stdout.strip(),
+            border_format,
+        )
+        self.assertEqual(
+            self.tmux("show-options", "-pv", "-t", picker, "pane-border-format").stdout.strip(),
+            "tmux Go to",
+        )
+        shell_border = self.tmux(
+            "show-options", "-pv", "-t", shell, "pane-border-format", check=False
+        )
+        self.assertNotIn(
+            "tmux Go to",
+            shell_border.stdout,
+            f"code={shell_border.returncode} stdout={shell_border.stdout!r} stderr={shell_border.stderr!r}",
+        )
+
+        self.tmux("new-window", "-d", "-n", "uniqwin", "--", "sleep", "40")
+        time.sleep(0.4)
+        untouched = self.tmux("capture-pane", "-p", "-t", picker).stdout
+        self.assertNotIn("uniqwin", untouched)
+        self.assertIn("commands", untouched)
+
+        self.tmux("send-keys", "-t", picker, "/", "s", "h")
+        self._wait_capture(picker, "/ sh")
+        self._ring(shell)
+        listed = self._wait_capture(picker, "[!]")
+        self.assertIn("/ sh", listed)
+        self.assertIn("Bell: pending", listed)
+        bell_lines = [line for line in listed.splitlines() if "[!]" in line]
+        self.assertTrue(bell_lines)
+        for line in bell_lines:
+            self.assertRegex(line, r"\d+\.\d+:")
+        for line in listed.splitlines():
+            if "●" in line:
+                self.assertNotIn("[!]", line)
+        reversed_pane = self.tmux("capture-pane", "-e", "-p", "-t", picker).stdout
+        self.assertIn("\x1b[7m", reversed_pane)
+        self.assertIn("[!]", reversed_pane)
+        self.assertLess(reversed_pane.index("\x1b[7m"), reversed_pane.index("[!]"))
+
+        other_tty = self._attach_extra_client(tty)
+        self.tmux("switch-client", "-c", other_tty, "-t", "alpha:commands")
+        self._wait_until(lambda: shell not in read_pending_bells(self.sock))
+        self._wait_until(
+            self._search_without_bell,
+            message=lambda: self.tmux(
+                "capture-pane", "-p", "-t", self._picker_pane, check=False
+            ).stdout,
+        )
+        self.assertIn("/ sh", self.tmux("capture-pane", "-p", "-t", picker).stdout)
+
+        self._ring(shell)
+        again = self._wait_capture(picker, "[!]")
+        self.assertIn("/ sh", again)
+        self.assertNotIn("uniqwin", again)
+        self.assertIn("[!]", self.tmux("display-message", "-p", "-t", shell, fragment).stdout)
+        self.assertEqual(
+            self.tmux("show-options", "-gv", "pane-border-format").stdout.strip(),
+            border_format,
+        )
+        self._drain()
+        marked_at = len(self.transcript)
+        self.tmux("refresh-client", "-t", tty)
+        self._wait_until(lambda: b"MARK[!]" in self.transcript[marked_at:])
+        self._resize_client(tty, 40, 40)
+        narrowed = self._wait_capture(picker, "[!]")
+        self.assertIn("/ sh", narrowed)
+        self.assertTrue(any(self._is_bell_pane_line(line) for line in narrowed.splitlines()))
+
+    def _ring(self, pane_id):
+        self.tmux("send-keys", "-t", pane_id, "printf '\\a'", "Enter")
+        self._wait_until(lambda: pane_id in read_pending_bells(self.sock))
+
+    def _search_without_bell(self):
+        text = self.tmux("capture-pane", "-p", "-t", self._picker_pane, check=False).stdout
+        return "[!]" not in text and "/ sh" in text
+
+    def _is_bell_pane_line(self, line):
+        return "[!]" in line and any(part for part in line.split() if "." in part and ":" in part)
+
+    def _attach_extra_client(self, primary):
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+        flags = fcntl.fcntl(master, fcntl.F_GETFL)
+        fcntl.fcntl(master, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+        proc = subprocess.Popen(
+            ["tmux", "-S", self.sock, "attach", "-t", "alpha"],
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            env=self.env,
+            start_new_session=True,
+        )
+        os.close(slave)
+        self.addCleanup(self._close_extra, proc, master)
+        found = {}
+
+        def ready():
+            rows = self.tmux("list-clients", "-F", "#{client_tty}", check=False)
+            ttys = [line for line in rows.stdout.splitlines() if line and line != primary]
+            if not ttys:
+                return False
+            found["tty"] = ttys[-1]
+            return True
+
+        self._wait_until(ready)
+        return found["tty"]
+
+    def _close_extra(self, proc, master):
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=2)
+        os.close(master)
 
     def test_modal_outside_click_closes_the_picker(self):
         self._start_attached_client()

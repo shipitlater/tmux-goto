@@ -60,6 +60,7 @@ class Node:
     show_process: str = ""
     count_or_path: str = ""
     custom_name: str = ""
+    has_bell: bool = False
 
 
 def build_tree_nodes(

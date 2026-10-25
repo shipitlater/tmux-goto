@@ -23,6 +23,10 @@ NORMAL_GUIDE = "j/k: row | J/K: window | h/l: session | /: search | Enter: move 
 SEARCH_GUIDE = "Up/Down: move | Backspace: delete | Enter: move | Esc: cancel | Ctrl+C: quit"
 SEARCH_PROMPT = "/ search windows and panes"
 EMPTY_MATCHES = "  No matches"
+BELL_MARK = "[!]"
+BELL_DETAIL = "Bell: pending"
+# Every row keeps this gutter, so a mark does not shift the index or the path.
+GUTTER_WIDTH = string_width(BELL_MARK)
 
 
 def screen_is_usable(columns: int, rows: int) -> bool:
@@ -87,13 +91,12 @@ def render_screen(state, columns: int, rows: int) -> str:
     labels = [format_node_label(node, show_process, show_flags) for node in state.all_nodes]
     max_label_width = max((string_width(main + aux) for main, aux in labels), default=16)
     path_gap = 5
-    gutter_width = 2
     min_path_width = 24 if columns >= 80 else 12
-    available_extra = max(0, columns - gutter_width - max_label_width - path_gap - min_path_width)
+    available_extra = max(0, columns - GUTTER_WIDTH - max_label_width - path_gap - min_path_width)
     shift = int(available_extra * 0.30)
     target_label_width = max_label_width + shift
-    label_width = min(target_label_width, 52, columns - gutter_width - path_gap - min_path_width)
-    path_width = min(68, columns - label_width - gutter_width - path_gap)
+    label_width = min(target_label_width, 52, columns - GUTTER_WIDTH - path_gap - min_path_width)
+    path_width = min(68, columns - label_width - GUTTER_WIDTH - path_gap)
 
     if not state.visible_nodes:
         buffer.append(f"\x1b[33m{truncate_to_width(EMPTY_MATCHES, columns)}\x1b[0m\x1b[K\r\n")
@@ -160,6 +163,8 @@ def _detail(state) -> tuple[str, str]:
     if nodes and 0 <= state.current_index < len(nodes):
         current = nodes[state.current_index]
         status = f"Location: {current.location} | Process: {current.process}"
+        if current.node_type == "pane" and current.has_bell:
+            status += f" | {BELL_DETAIL}"
         if current.node_type in ("window", "pane"):
             title = format_title_display(current.custom_name, current.original_name)
             if title:
@@ -186,7 +191,7 @@ def _node_line(
         main = truncate_with_ellipsis(main, label_width)
     auxiliary_width = label_width - string_width(main)
     auxiliary = truncate_with_ellipsis(auxiliary, auxiliary_width) if auxiliary_width >= 5 else ""
-    gutter = "  "
+    gutter = _gutter(node)
     path = abbreviate_path(node.count_or_path, path_width) if node.node_type == "pane" else ""
     padding = " " * (label_width - string_width(main + auxiliary) + path_gap) if path else ""
     plain_line = f"{gutter}{main}{auxiliary}{padding}{path}"
@@ -219,3 +224,10 @@ def _node_line(
             f"{padding}\x1b[90m{path}\x1b[0m"
         )
     return f"{line}\x1b[K\r\n"
+
+
+def _gutter(node: Node) -> str:
+    """Fixed prefix. Only a pane row with an unacknowledged bell is marked."""
+    if node.node_type == "pane" and node.has_bell:
+        return BELL_MARK
+    return " " * GUTTER_WIDTH

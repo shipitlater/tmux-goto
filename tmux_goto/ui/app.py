@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import os
 import select
+import time
 
-from tmux_goto.bell import arm_return_event, cleanup_orphan_bells
+from tmux_goto.bell import arm_return_event, cleanup_orphan_bells, read_pending_bells
 from tmux_goto.tmux import (
     MISSING_TARGET_MESSAGE,
     display_client_message,
@@ -33,6 +34,7 @@ from tmux_goto.ui.terminal import Terminal
 
 
 _POLL_SECONDS = 0.05
+_BELL_INTERVAL = 0.25
 
 
 class PickerApp:
@@ -63,6 +65,7 @@ class PickerApp:
         self.saved_key_before_search = None
         self.saved_scroll_before_search = 0
         self._terminal: Terminal | None = None
+        self._bell_read_at = time.monotonic()
 
     def run(self) -> int:
         """Load tmux metadata, then run the event loop. Return a process exit code."""
@@ -72,9 +75,12 @@ class PickerApp:
     def fetch_data(self) -> None:
         """Read pane metadata once and place the cursor on the original pane.
 
-        Orphan bell options are cleaned before that read. Local name options
-        are fixed by this load. Later option edits apply to the next picker,
-        not to this one.
+        Orphan bell options are cleaned before that read. Unacknowledged bells
+        are then read in one server-option pass and stored on pane rows.
+        Later refreshes apply pane ids to these nodes and do not read pane
+        topology again, and they do not repeat this cursor placement. Local
+        name options are fixed by this load. Later option edits apply to the
+        next picker, not to this one.
         """
         cleanup_orphan_bells(self.socket_path)
         if self.picker_pane_id:
@@ -87,6 +93,8 @@ class PickerApp:
                 self.orig_pane_id,
             )
         )
+        self.apply_bell_state(read_pending_bells(self.socket_path))
+        self._bell_read_at = time.monotonic()
 
     def load_records(self, records: list[RawPaneRecord]) -> None:
         """Build the tree from records already parsed for this picker."""
@@ -112,8 +120,11 @@ class PickerApp:
                 if self._terminal.resized:
                     self._terminal.resized = False
                     self._paint()
+                self._refresh_bells()
                 try:
-                    ready, _, _ = select.select([self._terminal.stdin], [], [], _POLL_SECONDS)
+                    ready, _, _ = select.select(
+                        [self._terminal.stdin], [], [], self._input_timeout()
+                    )
                 except (InterruptedError, ValueError):
                     continue
                 if not ready:
@@ -279,17 +290,26 @@ class PickerApp:
     def _read_chunk(self, decoder: InputDecoder, descriptor: int, chunk: bytes) -> int | None:
         pending = chunk
         while True:
+            idle_at = time.monotonic() + _POLL_SECONDS
             code = self._dispatch(decoder.feed(pending))
             if code is not None:
                 return code
             if not decoder.needs_more():
                 return None
-            try:
-                ready, _, _ = select.select([self._terminal.stdin], [], [], _POLL_SECONDS)
-            except (InterruptedError, ValueError):
-                ready = []
-            if not ready:
-                return self._dispatch(decoder.resolve_idle())
+            while True:
+                self._refresh_bells()
+                remaining = max(0.0, idle_at - time.monotonic())
+                try:
+                    ready, _, _ = select.select(
+                        [self._terminal.stdin], [], [], min(remaining, self._input_timeout())
+                    )
+                except (InterruptedError, ValueError):
+                    continue
+                # Read queued bytes before resolving idle after a bell read.
+                if ready:
+                    break
+                if time.monotonic() >= idle_at:
+                    return self._dispatch(decoder.resolve_idle())
             try:
                 pending = os.read(descriptor, 1024)
             except OSError:
@@ -363,6 +383,46 @@ class PickerApp:
             self.orig_pane_id,
         )
         return 0
+
+    def apply_bell_state(self, pending: set[str]) -> bool:
+        """Set ``has_bell`` on pane rows from pane ids. Return whether any changed.
+
+        Session and window rows stay unmarked. The same pane id is applied to
+        every pane row, including search copies and each linked-window
+        location. Search text, the selection, and scroll are left as they are.
+        """
+        changed = False
+        seen: set[int] = set()
+        for node in (*self.all_nodes, *self.visible_nodes):
+            identity = id(node)
+            if identity in seen or node.node_type != "pane":
+                continue
+            seen.add(identity)
+            has_bell = node.pane_id in pending
+            if node.has_bell != has_bell:
+                node.has_bell = has_bell
+                changed = True
+        return changed
+
+    def _refresh_bells(self) -> None:
+        """Read bell state once per interval and paint only when it changed."""
+        now = time.monotonic()
+        if now - self._bell_read_at < _BELL_INTERVAL:
+            return
+        self._bell_read_at = now
+        try:
+            pending = read_pending_bells(self.socket_path)
+        except (OSError, RuntimeError):
+            return
+        if self.apply_bell_state(pending):
+            self._paint()
+
+    def _input_timeout(self) -> float:
+        """Wake for the next bell read even when stdin is idle."""
+        remaining = _BELL_INTERVAL - (time.monotonic() - self._bell_read_at)
+        if remaining <= 0:
+            return 0.0
+        return min(_POLL_SECONDS, remaining)
 
     def _paint(self) -> None:
         columns, rows = self._screen_size()

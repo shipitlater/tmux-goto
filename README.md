@@ -58,6 +58,18 @@ A name option is one user-option name matching `@[A-Za-z0-9_][A-Za-z0-9_-]*`, or
 
 An invalid key or name option stops install before a new binding is added. Running `goto.tmux` directly prints that error on stderr and exits 0. TPM does not show it on the client status line while loading the plugin. An invalid audio option does not block the picker.
 
+## Bells
+
+A pane with an unacknowledged bell shows `[!]` in the gutter of its row. The selected pane also shows `Bell: pending`. Session and window rows do not show that mark. While the picker is open it reads every bell server option in one pass, with no more than 250ms between reads, and redraws the list only when those marks change. Moving the cursor or editing the search does not clear a bell.
+
+The plugin does not set, save, or restore `pane-border-format`. To show the same mark on a pane border, add this fragment to the format you already use:
+
+```tmux
+#{O/v:#{?#{==:#{option_name},@goto-bell-#{pane_id}},[!],}}
+```
+
+The picker list updates from the server options on its own. It does not wait for a pane border redraw. tmux draws the fragment when it redraws that border. On tmux 3.8 the first border paint after the bell option changes can still show the previous text. A later redraw shows the mark, and `refresh-client` shows the current mark on the paint it requests.
+
 ## Tests
 
 From this directory:
