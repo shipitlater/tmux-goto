@@ -70,6 +70,18 @@ The plugin does not set, save, or restore `pane-border-format`. To show the same
 
 The picker list updates from the server options on its own. It does not wait for a pane border redraw. tmux draws the fragment when it redraws that border. On tmux 3.8 the first border paint after the bell option changes can still show the previous text. A later redraw shows the mark, and `refresh-client` shows the current mark on the paint it requests.
 
+The bell hook records the mark before requesting background audio on the tmux server's host. macOS uses `/usr/bin/afplay`. Linux tries installed `pw-play`, `paplay`, and `aplay` in that order, stopping after the first successful playback. Missing players, unreadable files, decoding errors, and unavailable devices leave the mark and picker working. File paths must name readable regular files.
+
+Audio options are read for every request. One server plays at most one sound at a time; overlapping requests are dropped. Playback, including Linux fallbacks, is limited to 10 seconds. The player has detached standard IO. A supervisor stops and reaps it on timeout or worker exit before releasing the server's lock. Locks live in `/tmp/tmux-goto-audio-<uid>`, a user-private directory independent of session environment variables. They use the socket path reported by the server and its PID, so connection aliases share one lock. Locks are not unlinked after each playback.
+
+Set `@goto-bell-sound off` to skip new plugin audio requests. The plugin keeps native `bell-action`, `visual-bell`, and `monitor-bell` settings. To use only plugin audio, set `bell-action none` yourself. For an English diagnostic and a nonzero exit code on audio failure, run the internal command with the intended server's identity:
+
+```sh
+python3 -B /path/to/tmux-goto.py sound --socket "$socket" --server-pid "$server_pid"
+```
+
+The bundled `sounds/bell.wav` was generated for tmux-goto without external samples: a 0.3-second, mono, 16-bit PCM WAV at 44,100 Hz, combining 880 Hz and 1,320 Hz sine waves with a short attack and exponential decay. It is dedicated to the public domain under [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/). This dedication applies to the WAV file.
+
 ## Tests
 
 From this directory:

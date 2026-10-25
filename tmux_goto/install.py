@@ -585,7 +585,7 @@ def merge_hook_targets(socket_path: str, targets: tuple[HookTarget, ...] | list[
     left unchanged. The same named key is set again on reload, not appended.
     """
     owned = _read_hook_ownership(socket_path)
-    bodies = _plugin_bodies()
+    bodies = _plugin_bodies(socket_path)
     for target in targets:
         if target.hook not in bodies:
             continue
@@ -649,13 +649,24 @@ def _target_label(target: HookTarget) -> str:
     return f" on {target.scope} {target.target}"
 
 
-def _plugin_bodies() -> dict[str, str]:
+def _plugin_bodies(socket_path: str) -> dict[str, str]:
     bodies: dict[str, str] = {}
     for name, body in state_hooks():
         hook, _bracket, key = name.partition("[")
         if key != "tmux-goto]" or hook not in _HOOK_ORDER:
             raise InstallError(f"unexpected hook name {name}")
         bodies[hook] = body
+    pid = _tmux_ok(socket_path, ["display-message", "-p", "#{pid}"], "cannot read the server PID").stdout.strip()
+    if not pid.isdigit():
+        raise InstallError("cannot read the server PID")
+    # Keep literal paths separate from tmux formats. run-shell expands once
+    # when the hook runs; socket and PID belong to this installed server.
+    command = (
+        f"{shell_quote(sys.executable)} -B {shell_quote(str(PICKER_ENTRY))}"
+        f" sound --socket {shell_quote(socket_path)} --server-pid {pid}"
+        " >/dev/null 2>&1; :"
+    ).replace("#", "##")
+    bodies["pane-bell"] += "; run-shell -b " + _tmux_quote(command)
     return bodies
 
 
@@ -768,7 +779,10 @@ def _unset_hook_command(scope: str, target: str, hook: str) -> str:
 
 def _tmux_quote(value: str) -> str:
     """Quote one argument for tmux's command parser, not for a shell."""
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    # Double quotes still expand $ and a leading ~. A raw newline also
+    # consumes following whitespace/comments, so encode it as an escape.
+    escaped = value.translate(str.maketrans({"\\": "\\\\", '"': '\\"', "$": "\\$", "~": "\\~", "\n": "\\n"}))
+    return '"' + escaped + '"'
 
 
 def _ownership_option(scope: str, target: str, hook: str) -> str:

@@ -56,6 +56,7 @@ def copy_plugin(dest: Path) -> None:
         dest / "tmux_goto",
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
+    shutil.copytree(ROOT / "sounds", dest / "sounds")
     os.chmod(dest / "goto.tmux", 0o755)
 
 
@@ -89,6 +90,8 @@ class ServerCase(unittest.TestCase):
         )
         os.environ["TMUX"] = self._server_tmux_env()
         self.env["TMUX"] = os.environ["TMUX"]
+        # Integration fixtures never use a real audio device.
+        self.tmux("set-option", "-g", "@goto-bell-sound", "off")
         self.assertEqual(socket_from_environ(os.environ["TMUX"]), self.sock)
 
     def _socket_path(self):

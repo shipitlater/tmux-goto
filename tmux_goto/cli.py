@@ -14,8 +14,9 @@ from tmux_goto.install import (
     uninstall_plugin,
 )
 from tmux_goto.ui.app import PickerApp
+from tmux_goto.sound import SoundError, play_sound
 
-_INTERNAL = {"install", "open", "uninstall", "finish-install"}
+_INTERNAL = {"install", "open", "uninstall", "finish-install", "sound"}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -34,6 +35,8 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run_internal(args: list[str]) -> int:
     command = args[0]
+    if command == "sound":
+        return _run_sound(args[1:])
     if len(args) != 1:
         print(f"tmux-goto: {command} does not take arguments", file=sys.stderr)
         return 2
@@ -53,6 +56,22 @@ def _run_internal(args: list[str]) -> int:
         # stays non-zero; goto.tmux turns that into 0 for TPM and run-shell.
         if command == "finish-install":
             return 0
+        return 1
+    return 0
+
+
+def _run_sound(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Play one tmux Goto bell")
+    parser.add_argument("--socket", required=True, help="tmux socket path")
+    parser.add_argument("--server-pid", required=True, type=int, help="requesting tmux server PID")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 1
+    try:
+        play_sound(args.socket, args.server_pid)
+    except (ConfigError, SoundError, OSError) as exc:
+        print(f"tmux-goto: {exc}", file=sys.stderr)
         return 1
     return 0
 
