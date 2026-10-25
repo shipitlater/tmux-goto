@@ -13,29 +13,53 @@ window, a zoomed pane, and synchronized panes. Global `@window_name` and
 from __future__ import annotations
 
 import dataclasses
-import importlib.util
 import json
 import os
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tmux_goto.text import (
+    abbreviate_path,
+    format_title_display,
+    sanitize_text,
+    string_width,
+)
+from tmux_goto.tmux import parse_raw_records
+from tmux_goto.tree import (
+    build_tree_nodes,
+    filter_tree_nodes,
+    jump_session_next,
+    jump_session_prev,
+    jump_window_next,
+    jump_window_prev,
+)
+from tmux_goto.ui.app import PickerApp
+
+
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 SCRIPT = ROOT / "tmux-goto.py"
-
-
-def load_picker():
-    spec = importlib.util.spec_from_file_location("tmux_goto_picker", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-PICKER = load_picker()
+PICKER = SimpleNamespace(
+    parse_raw_records=parse_raw_records,
+    build_tree_nodes=build_tree_nodes,
+    filter_tree_nodes=filter_tree_nodes,
+    jump_window_next=jump_window_next,
+    jump_window_prev=jump_window_prev,
+    jump_session_next=jump_session_next,
+    jump_session_prev=jump_session_prev,
+    string_width=string_width,
+    abbreviate_path=abbreviate_path,
+    sanitize_text=sanitize_text,
+    format_title_display=format_title_display,
+    TmuxGotoPicker=PickerApp,
+)
 
 
 def node_payload(node):
@@ -92,6 +116,8 @@ class PickerBaselineTest(unittest.TestCase):
         self.assertEqual(help_run.returncode, 0, help_run.stderr)
         for flag in ("--socket", "--client", "--session", "--window", "--pane"):
             self.assertIn(flag, help_run.stdout)
+        self.assertIn("tmux socket path", help_run.stdout)
+        self.assertIn("original pane ID", help_run.stdout)
 
         missing = subprocess.run(
             [sys.executable, str(SCRIPT)],

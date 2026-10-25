@@ -73,7 +73,7 @@ def read_list_panes(socket_path: str) -> str:
     )
     if result.returncode != 0:
         raise RuntimeError(
-            f"tmux list-panes 실패 (code {result.returncode}): {result.stderr.strip()}"
+            f"tmux list-panes failed (code {result.returncode}): {result.stderr.strip()}"
         )
     return result.stdout
 
@@ -85,7 +85,7 @@ def parse_raw_records(
     tokens = shlex.split(stdout, comments=False, posix=True)
     if len(tokens) % TOTAL_FIELDS != 0:
         raise ValueError(
-            f"출력 토큰 수({len(tokens)})가 기대 필드 수({TOTAL_FIELDS})의 배수가 아닙니다."
+            f"Output token count ({len(tokens)}) is not a multiple of the expected field count ({TOTAL_FIELDS})."
         )
 
     records: list[RawPaneRecord] = []
@@ -206,25 +206,49 @@ def queue_picker_handoff(
     client_tty: str,
     target: str,
 ) -> None:
-    """Queue picker removal and a client switch as one fixed handoff."""
-    kill_cmd = shlex.join(
-        ["tmux", "-S", socket_path, "kill-pane", "-t", picker_pane_id]
-    )
-    switch_cmd = shlex.join(
+    """Queue picker removal and ``switch-client -Z`` as one handoff.
+
+    Closing the picker pane clears zoom before a background shell can read it,
+    so the zoom bit is sampled here. ``-Z`` keeps zoom when the pane close did
+    not clear it. Otherwise the script zooms the target again after the switch.
+    """
+
+    def tmux_cmd(*args: str) -> str:
+        return shlex.join(["tmux", "-S", socket_path, *args])
+
+    probed = subprocess.run(
         [
             "tmux",
             "-S",
             socket_path,
-            "switch-client",
-            "-Z",
-            "-c",
-            client_tty,
+            "display-message",
+            "-p",
             "-t",
             target,
-        ]
+            "#{window_zoomed_flag}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
     )
-    handoff_script = f"{kill_cmd} 2>/dev/null; {switch_cmd}"
+    was_zoomed = probed.returncode == 0 and probed.stdout.strip() == "1"
+    kill_cmd = tmux_cmd("kill-pane", "-t", picker_pane_id)
+    switch_cmd = tmux_cmd(
+        "switch-client",
+        "-Z",
+        "-c",
+        client_tty,
+        "-t",
+        target,
+    )
+    # run-shell expands formats before the shell starts. ## keeps this format
+    # for the tmux that runs after the pane close.
+    current = tmux_cmd("display-message", "-p", "-t", target, "##{window_zoomed_flag}")
+    restore_zoom = tmux_cmd("resize-pane", "-Z", "-t", target)
+    commands = [f"{kill_cmd} 2>/dev/null", switch_cmd]
+    if was_zoomed:
+        commands.append(f'if [ "$({current})" != 1 ]; then {restore_zoom}; fi')
     subprocess.run(
-        ["tmux", "-S", socket_path, "run-shell", "-b", handoff_script],
+        ["tmux", "-S", socket_path, "run-shell", "-b", "; ".join(commands)],
         check=False,
     )

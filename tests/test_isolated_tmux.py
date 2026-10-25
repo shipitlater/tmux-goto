@@ -12,6 +12,7 @@ import fcntl
 import os
 import pty
 import shlex
+import signal
 import struct
 import subprocess
 import sys
@@ -23,19 +24,29 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tmux_goto.text import string_width
+
+
 SCRIPT = ROOT / "tmux-goto.py"
+_ENV_KEYS = ("TMUX", "TMUX_PANE", "TMUX_TMPDIR")
 
 
 class IsolatedTmuxPickerTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="tmux-goto-test-")
         self.sock = str(Path(self.tmp.name) / "tmux.sock")
+        self._saved_env = {key: os.environ.get(key) for key in _ENV_KEYS}
+        os.environ.pop("TMUX", None)
+        os.environ.pop("TMUX_PANE", None)
+        os.environ["TMUX_TMPDIR"] = self.tmp.name
         self.env = os.environ.copy()
-        self.env.pop("TMUX", None)
-        self.env.pop("TMUX_PANE", None)
         self.env["TERM"] = "xterm-256color"
         self.master = None
         self.proc = None
+        self.transcript = bytearray()
         self.addCleanup(self._cleanup)
 
     def test_run_cancel_and_select_move(self):
@@ -46,8 +57,9 @@ class IsolatedTmuxPickerTest(unittest.TestCase):
 
         picker = self._start_picker(caller, tty, session_id, window_id, caller)
         caller_index = self._pane_indexes(caller, target)[0]
-        capture = self._wait_capture(picker, f"위치: alpha:0.{caller_index}")
+        capture = self._wait_capture(picker, f"Location: alpha:0.{caller_index}")
         self.assertIn("/ search windows and panes", capture)
+        self.assertIn("j/k: row", capture)
         self.assertEqual(self._client_pane(), caller)
 
         self.tmux("send-keys", "-t", picker, "q")
@@ -56,13 +68,143 @@ class IsolatedTmuxPickerTest(unittest.TestCase):
 
         picker = self._start_picker(caller, tty, session_id, window_id, caller)
         caller_index, target_index = self._pane_indexes(caller, target)
-        self._wait_capture(picker, f"위치: alpha:0.{caller_index}")
+        self._wait_capture(picker, f"Location: alpha:0.{caller_index}")
         self.tmux("send-keys", "-t", picker, "j")
-        self._wait_capture(picker, f"위치: alpha:0.{target_index}")
+        self._wait_capture(picker, f"Location: alpha:0.{target_index}")
         self.tmux("send-keys", "-t", picker, "Enter")
         self._wait_until(lambda: self._client_pane() == target and picker not in self._pane_ids())
         self.assertEqual(self._client_pane(), target)
         self.assertNotIn(picker, self._pane_ids())
+
+    def test_window_row_moves_to_the_representative_pane(self):
+        self._start_attached_client()
+        tty, caller, session_id, window_id = self._wait_client()
+        self.tmux("split-window", "-t", caller, "-d", "-h", "--", "sleep", "601")
+        target = self._other_pane(window_id, caller)
+        picker = self._start_picker(caller, tty, session_id, window_id, caller)
+        caller_index, target_index = self._pane_indexes(caller, target)
+        self._wait_capture(picker, f"Location: alpha:0.{caller_index}")
+        self.tmux("send-keys", "-t", picker, "j", "k", "k", "Enter")
+        self._wait_until(lambda: picker not in self._pane_ids())
+        self.assertEqual(self._client_pane(), caller)
+        self.assertNotEqual(self._client_pane(), target)
+        self.assertNotEqual(caller_index, target_index)
+
+    def test_mouse_wheel_release_and_second_click(self):
+        self._start_attached_client()
+        tty, caller, session_id, window_id = self._wait_client()
+        self.tmux("split-window", "-t", caller, "-d", "-h", "--", "sleep", "601")
+        target = self._other_pane(window_id, caller)
+        picker = self._start_picker(caller, tty, session_id, window_id, caller)
+        caller_index, target_index = self._pane_indexes(caller, target)
+        self._wait_capture(picker, f"Location: alpha:0.{caller_index}")
+
+        self._send_literal(picker, "\x1b[<65;1;1M")
+        self._wait_capture(picker, f"Location: alpha:0.{target_index}")
+        self._send_literal(picker, "\x1b[<64;1;1M")
+        self._wait_capture(picker, f"Location: alpha:0.{caller_index}")
+
+        # Row 5 is the second pane when the tree is session, window, caller, target.
+        self._send_literal(picker, "\x1b[<0;2;5M")
+        self._wait_capture(picker, f"Location: alpha:0.{target_index}")
+        self._send_literal(picker, "\x1b[<0;2;5m")
+        self.assertEqual(self._client_pane(), caller)
+        self.assertIn(picker, self._pane_ids())
+        self._send_literal(picker, "\x1b[<0;2;5M")
+        self._wait_until(lambda: self._client_pane() == target and picker not in self._pane_ids())
+
+    def test_resize_redraws_below_and_above_the_minimum(self):
+        self._start_attached_client()
+        tty, caller, session_id, window_id = self._wait_client()
+        picker = self._start_picker(caller, tty, session_id, window_id, caller)
+        self._wait_capture(picker, "j/k: row")
+        self._resize_client(tty, 12, 30)
+        self._wait_capture(picker, "Need at least 40x10")
+        self._resize_client(tty, 40, 120)
+        restored = self._wait_capture(picker, "j/k: row")
+        self.assertNotIn("Need at least 40x10", restored)
+
+    def test_search_hangul_places_the_ime_cursor(self):
+        self._start_attached_client()
+        tty, caller, session_id, window_id = self._wait_client()
+        picker = self._start_picker(caller, tty, session_id, window_id, caller)
+        self._wait_capture(picker, "j/k: row")
+        self.tmux("send-keys", "-t", picker, "/")
+        self._wait_capture(picker, "Up/Down: move")
+        self._send_literal(picker, "한")
+        self._wait_capture(picker, "/ 한")
+        position = self.tmux("display-message", "-p", "-t", picker, "#{cursor_x} #{cursor_y}")
+        column, row = position.stdout.split()
+        self.assertEqual(int(row), 0)
+        self.assertEqual(int(column), string_width("/ 한"))
+
+    def test_signals_exit_and_leave_the_client(self):
+        self._start_attached_client()
+        tty, caller, session_id, window_id = self._wait_client()
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            picker = self._start_picker(caller, tty, session_id, window_id, caller)
+            self._wait_capture(picker, "j/k: row")
+            pane_pid = self._pane_pid(picker)
+            server_pid = int(self.tmux("display-message", "-p", "#{pid}").stdout.strip())
+            self.assertNotEqual(pane_pid, server_pid)
+            os.kill(pane_pid, signum)
+            self._wait_until(lambda: picker not in self._pane_ids())
+            self.assertEqual(self._client_pane(), caller)
+
+    def test_zoomed_move_keeps_the_window_zoomed(self):
+        self._start_attached_client()
+        tty, caller, session_id, window_id = self._wait_client()
+        self.tmux("split-window", "-t", caller, "-d", "-h", "--", "sleep", "601")
+        target = self._other_pane(window_id, caller)
+        picker = self._start_picker(caller, tty, session_id, window_id, caller)
+        caller_index, target_index = self._pane_indexes(caller, target)
+        self._wait_capture(picker, f"Location: alpha:0.{caller_index}")
+        self.tmux("resize-pane", "-Z", "-t", caller)
+        self.assertEqual(self._zoom_flag(window_id), "1")
+        self.tmux("send-keys", "-t", picker, "j")
+        self._wait_capture(picker, f"Location: alpha:0.{target_index}")
+        self.tmux("send-keys", "-t", picker, "Enter")
+        self._wait_until(
+            lambda: self._client_pane() == target
+            and picker not in self._pane_ids()
+            and self._zoom_flag(window_id) == "1"
+        )
+
+    def test_vanished_target_reports_an_error_and_stays(self):
+        self._start_attached_client()
+        tty, caller, session_id, window_id = self._wait_client()
+        self.tmux("set-option", "-g", "display-time", "5000")
+        self.tmux("split-window", "-t", caller, "-d", "-h", "--", "sleep", "601")
+        target = self._other_pane(window_id, caller)
+        picker = self._start_picker(caller, tty, session_id, window_id, caller)
+        caller_index, target_index = self._pane_indexes(caller, target)
+        self._wait_capture(picker, f"Location: alpha:0.{caller_index}")
+        self.tmux("send-keys", "-t", picker, "j")
+        self._wait_capture(picker, f"Location: alpha:0.{target_index}")
+        self.tmux("kill-pane", "-t", target)
+        self.tmux("send-keys", "-t", picker, "Enter")
+        self._wait_until(lambda: picker not in self._pane_ids())
+        self.assertEqual(self._client_pane(), caller)
+        self._wait_until(
+            lambda: b"The move target no longer exists." in self.transcript,
+            message=lambda: self.transcript[-800:],
+        )
+
+    def test_modal_outside_click_closes_the_picker(self):
+        self._start_attached_client()
+        tty, caller, session_id, window_id = self._wait_client()
+        self.tmux("set-option", "-g", "mouse", "on")
+        self._wait_until(
+            lambda: b"\x1b[?1000h" in self.transcript
+            or b"\x1b[?1002h" in self.transcript
+            or b"\x1b[?1003h" in self.transcript
+            or b"\x1b[?1006h" in self.transcript
+        )
+        picker = self._start_modal(caller, tty, session_id, window_id, caller)
+        self._wait_capture(picker, "j/k: row")
+        os.write(self.master, b"\x1b[<0;110;35M\x1b[<0;110;35m")
+        self._wait_until(lambda: picker not in self._pane_ids())
+        self.assertEqual(self._client_pane(), caller)
 
     def _start_attached_client(self):
         master, slave = pty.openpty()
@@ -97,7 +239,51 @@ class IsolatedTmuxPickerTest(unittest.TestCase):
         os.close(slave)
 
     def _start_picker(self, target_pane, tty, session_id, window_id, caller):
-        command = " ".join(
+        command = self._picker_command(tty, session_id, window_id, caller)
+        created = self.tmux(
+            "split-window",
+            "-t",
+            target_pane,
+            "-v",
+            "-l",
+            "16",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "--",
+            command,
+        )
+        return created.stdout.strip()
+
+    def _start_modal(self, target_pane, tty, session_id, window_id, caller):
+        created = self.tmux(
+            "new-pane",
+            "-O",
+            "-K",
+            "-C",
+            "-x",
+            "80",
+            "-y",
+            "20",
+            "-X",
+            "0",
+            "-Y",
+            "0",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-t",
+            target_pane,
+            "--",
+            self._picker_command(tty, session_id, window_id, caller),
+        )
+        pane_id = created.stdout.strip().splitlines()[-1]
+        self.assertTrue(pane_id.startswith("%"), created.stdout)
+        return pane_id
+
+    def _picker_command(self, tty, session_id, window_id, caller):
+        return " ".join(
             [
                 "exec",
                 sys.executable,
@@ -115,21 +301,6 @@ class IsolatedTmuxPickerTest(unittest.TestCase):
                 shlex.quote(caller),
             ]
         )
-        created = self.tmux(
-            "split-window",
-            "-t",
-            target_pane,
-            "-v",
-            "-l",
-            "16",
-            "-d",
-            "-P",
-            "-F",
-            "#{pane_id}",
-            "--",
-            command,
-        )
-        return created.stdout.strip()
 
     def _wait_client(self):
         found = {}
@@ -189,6 +360,22 @@ class IsolatedTmuxPickerTest(unittest.TestCase):
         detail = message() if message else ""
         self.fail(f"timed out waiting for isolated tmux state\n{detail}")
 
+    def _send_literal(self, pane_id, text):
+        self.tmux("send-keys", "-t", pane_id, "-l", text)
+
+    def _pane_pid(self, pane_id):
+        result = self.tmux("display-message", "-p", "-t", pane_id, "#{pane_pid}")
+        return int(result.stdout.strip())
+
+    def _zoom_flag(self, window_id):
+        result = self.tmux("display-message", "-p", "-t", window_id, "#{window_zoomed_flag}")
+        return result.stdout.strip()
+
+    def _resize_client(self, tty, rows, cols):
+        fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        os.kill(self.proc.pid, signal.SIGWINCH)
+        self.tmux("refresh-client", "-S", "-t", tty)
+
     def _drain(self):
         if self.master is None:
             return
@@ -199,6 +386,7 @@ class IsolatedTmuxPickerTest(unittest.TestCase):
                 return
             if not chunk:
                 return
+            self.transcript.extend(chunk)
 
     def tmux(self, *args, check=True):
         command = ["tmux", "-S", self.sock, *args]
@@ -224,6 +412,11 @@ class IsolatedTmuxPickerTest(unittest.TestCase):
         if self.tmp is not None:
             self.tmp.cleanup()
             self.tmp = None
+        for key, value in self._saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 if __name__ == "__main__":
