@@ -23,6 +23,8 @@ run '~/.tmux/plugins/tpm/tpm'
 
 `@goto-key` is applied when TPM installs or reloads the plugin. Reload after changing it. An empty `@goto-key` removes the binding only when this plugin still owns it.
 
+Creating, replacing, or unsetting a local hook array is also picked up at install and reload. Run `goto.tmux` again after that change. A new session, window, or pane that only inherits existing hooks does not need a reload. Events from before the reload are not replayed.
+
 Deleting the plugin line or the plugin directory does not remove the binding from a running server. From inside that server, run `goto.tmux uninstall`, or restart the server.
 
 ## Direct execution

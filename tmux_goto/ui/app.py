@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import select
 
-from tmux_goto.bell import arm_return_event
+from tmux_goto.bell import arm_return_event, cleanup_orphan_bells
 from tmux_goto.tmux import (
     MISSING_TARGET_MESSAGE,
     display_client_message,
@@ -72,9 +72,11 @@ class PickerApp:
     def fetch_data(self) -> None:
         """Read pane metadata once and place the cursor on the original pane.
 
-        Local name options are fixed by this load. Later option edits apply to
-        the next picker, not to this one.
+        Orphan bell options are cleaned before that read. Local name options
+        are fixed by this load. Later option edits apply to the next picker,
+        not to this one.
         """
+        cleanup_orphan_bells(self.socket_path)
         if self.picker_pane_id:
             set_picker_border(self.socket_path, self.picker_pane_id)
         self.load_records(

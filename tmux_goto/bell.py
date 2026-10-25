@@ -124,6 +124,91 @@ def state_hooks() -> tuple[tuple[str, str], ...]:
     return tuple(hooks)
 
 
+_PANE_ID = re.compile(r"^%\d+$")
+
+
+def bell_pane_ids(show_options_text: str) -> tuple[str, ...]:
+    """Return ``@goto-bell-%<digits>`` pane ids in numeric order.
+
+    These ids are deletion candidates, not permission to delete. The option
+    value is ignored. ``@goto-bell-sound`` and the handoff return options are
+    not pane state.
+    """
+    found: list[str] = []
+    seen: set[str] = set()
+    for raw in show_options_text.splitlines():
+        try:
+            parts = shlex.split(raw, posix=True)
+        except ValueError:
+            continue
+        if not parts:
+            continue
+        match = _BELL_NAME.fullmatch(parts[0])
+        if match is None:
+            continue
+        pane_id = match.group(1)
+        if pane_id in seen:
+            continue
+        seen.add(pane_id)
+        found.append(pane_id)
+    found.sort(key=lambda pane_id: int(pane_id[1:]))
+    return tuple(found)
+
+
+def orphan_cleanup_argv(pane_ids: tuple[str, ...] | list[str]) -> list[str]:
+    """Tmux argv that drops bell state only when the pane id is gone.
+
+    Every candidate is one ``if-shell -F`` in the same command list. The
+    format test and the unset are that command's then/else pair. Nothing is
+    inserted between them. An id that is not ``%<digits>`` is rejected so it
+    cannot be interpolated into the format.
+    """
+    commands: list[str] = []
+    for pane_id in pane_ids:
+        if _PANE_ID.fullmatch(pane_id) is None:
+            raise ValueError(f"invalid pane id: {pane_id}")
+        if commands:
+            commands.append(";")
+        commands.extend(
+            (
+                "if-shell",
+                "-F",
+                "#{S:#{W:#{P:#{?#{==:#{pane_id}," + pane_id + "},1,}}}}",
+                "",
+                f"set-option -suq @goto-bell-{pane_id}",
+            )
+        )
+    return commands
+
+
+def cleanup_orphan_bells(
+    socket_path: str, pane_ids: tuple[str, ...] | list[str] | None = None
+) -> None:
+    """Unset bell options for the given candidates that no longer exist.
+
+    With ``pane_ids`` omitted, candidates are read once from ``show-options
+    -s`` and then deleted through :func:`orphan_cleanup_argv`. A caller that
+    passes ids keeps that list: panes created after the read are not added.
+    A living pane, including one created between the read and this call,
+    keeps its option because the format test runs in tmux at delete time.
+    """
+    from tmux_goto.tmux import run_tmux
+
+    if pane_ids is None:
+        result = run_tmux(socket_path, ["show-options", "-s"])
+        if result.returncode != 0:
+            detail = result.stderr.strip()
+            raise RuntimeError(detail or "cannot read bell options")
+        pane_ids = bell_pane_ids(result.stdout)
+    argv = orphan_cleanup_argv(pane_ids)
+    if not argv:
+        return
+    result = run_tmux(socket_path, argv)
+    if result.returncode != 0:
+        detail = result.stderr.strip()
+        raise RuntimeError(detail or "cannot clean orphan bells")
+
+
 def parse_pending_bells(show_options_text: str) -> set[str]:
     """Return pane ids whose server option value is ``1``.
 

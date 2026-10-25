@@ -1,17 +1,21 @@
-"""Install and remove the picker key binding.
+"""Install and remove the picker binding and the bell hooks.
 
-Feature checks and option validation finish before any prefix binding is
-added or removed. A binding this plugin installed, and the user later
-replaced, is left in place. Hook installation is not part of this installer.
+Feature checks and option validation finish before any prefix binding or
+hook is added or removed. A binding or hook body this plugin installed, and
+the user later replaced, is left in place. A ``[tmux-goto]`` key that has no
+ownership record blocks install before any of those changes.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
+from tmux_goto.bell import cleanup_orphan_bells, state_hooks
 from tmux_goto.config import load_key_setting, load_name_settings
 from tmux_goto.tmux import run_tmux
 
@@ -20,11 +24,45 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 PICKER_ENTRY = PLUGIN_ROOT / "tmux-goto.py"
 RUNTIME_KEY = "@goto-runtime-key"
 RUNTIME_COMMAND = "@goto-runtime-command"
+RUNTIME_HOOK_PREFIX = "@goto-runtime-hook-"
 _PROBE_OPTION = "@goto-feature-probe"
+_FIELD = "\x1f"
+_WINDOW_HOOKS = ("pane-bell", "pane-exited", "window-pane-changed")
+_PANE_HOOKS = ("pane-bell", "pane-exited")
+_SESSION_HOOKS = (
+    "session-window-changed",
+    "client-session-changed",
+    "client-attached",
+)
+_HOOK_ORDER = _WINDOW_HOOKS + _SESSION_HOOKS
+_OWNED_GLOBAL = re.compile(r"^@goto-runtime-hook-g-([a-z0-9-]+)$")
+_OWNED_LOCAL = re.compile(r"^@goto-runtime-hook-([wps])-(\d+)-([a-z0-9-]+)$")
+_SCOPE_SIGIL = {"window": "@", "pane": "%", "session": "$"}
+_CODE_SCOPE = {"w": "window", "p": "pane", "s": "session"}
 
 
 class InstallError(Exception):
-    """The picker binding was not changed because install could not continue."""
+    """Install stopped before changing an unowned binding or hook."""
+
+
+@dataclass(frozen=True)
+class HookTarget:
+    """One hook array the installer may merge ``[tmux-goto]`` into.
+
+    ``plugin_body`` is the normalized command currently stored at that key.
+    ``None`` means the array exists and the key does not. Global targets are
+    always present. A local target is present only when that scope has its
+    own array, including an array with no entries.
+    """
+
+    scope: str
+    target: str
+    hook: str
+    plugin_body: str | None
+
+    @property
+    def identity(self) -> tuple[str, str, str]:
+        return (self.scope, self.target, self.hook)
 
 
 def shell_quote(value: str) -> str:
@@ -68,13 +106,14 @@ def modal_geometry(window_width: int, window_height: int) -> tuple[int, int, int
 
 
 def install_plugin() -> None:
-    """Validate the server and options, then install the owned picker binding.
+    """Validate the server and options, then install the binding and hooks.
 
     Modal panes and ``pane-bell`` are checked immediately. The key and the
-    name options are validated before any binding change and before a
-    background job is scheduled. Option iteration and the binding run only
-    against a window the user already has. When startup has not created one
-    yet, a background job does that work after it appears.
+    name options are validated before any binding or hook change and before a
+    background job is scheduled. An unowned ``[tmux-goto]`` key is rejected
+    at the same point. Option iteration, the binding, and hook merge run
+    only against a window the user already has. When startup has not created
+    one yet, a background job does that work after it appears.
     """
     try:
         socket_path = socket_from_environ(os.environ.get("TMUX", ""))
@@ -83,6 +122,7 @@ def install_plugin() -> None:
         _require_bindable_key(socket_path, key)
         load_name_settings(socket_path)
         if _existing_window(socket_path) is None:
+            _raise_if_unowned(socket_path, collect_hook_targets(socket_path))
             _schedule_window_install(socket_path)
             return
         _install_on_existing_window(socket_path, key)
@@ -110,8 +150,15 @@ def finish_install() -> None:
 
 
 def _install_on_existing_window(socket_path: str, key: str) -> None:
+    targets = collect_hook_targets(socket_path)
+    _raise_if_unowned(socket_path, targets)
     _require_option_iteration(socket_path)
     apply_binding(socket_path, key)
+    merge_hook_targets(socket_path, targets)
+    try:
+        cleanup_orphan_bells(socket_path)
+    except RuntimeError as exc:
+        raise InstallError(str(exc)) from exc
 
 
 def _schedule_window_install(socket_path: str) -> None:
@@ -132,9 +179,16 @@ def _schedule_window_install(socket_path: str) -> None:
 
 
 def uninstall_plugin() -> None:
-    """Remove the owned picker binding and its server-scope record."""
+    """Remove owned hooks and the owned picker binding.
+
+    A ``[tmux-goto]`` body that no longer matches the ownership record stays.
+    Explicit empty local arrays and other keys stay as well. Runtime records
+    are cleared after the owned entries are unset, including records whose
+    scope has already disappeared.
+    """
     try:
         socket_path = socket_from_environ(os.environ.get("TMUX", ""))
+        _remove_owned_hooks(socket_path)
         owned_key, owned_command = _read_ownership(socket_path)
         if owned_key is not None and owned_command is not None:
             _release_if_owned(socket_path, owned_key, owned_command)
@@ -469,3 +523,381 @@ def _set_server_option(socket_path: str, name: str, value: str) -> None:
     if result.returncode != 0:
         detail = result.stderr.strip()
         raise InstallError(detail or f"cannot record {name}")
+
+
+def collect_hook_targets(socket_path: str) -> tuple[HookTarget, ...]:
+    """Read global hook tables and explicit local arrays.
+
+    Inherited hooks are not copied into this list. An explicit empty local
+    array is included. Linked windows and panes are visited once, by id.
+    """
+    targets: list[HookTarget] = []
+    for hook in _WINDOW_HOOKS:
+        targets.append(_global_target(socket_path, hook, ("show-options", "-gHw")))
+    for hook in _SESSION_HOOKS:
+        targets.append(_global_target(socket_path, hook, ("show-options", "-gH")))
+    for window_id in _listed_ids(socket_path, ["list-windows", "-a", "-F", "#{window_id}"], "@"):
+        for hook in _WINDOW_HOOKS:
+            found = _read_hook_array(
+                socket_path,
+                ["show-options", "-Hw", "-t", window_id],
+                "window",
+                window_id,
+                hook,
+                required=False,
+            )
+            if found is not None:
+                targets.append(found)
+    for pane_id in _listed_ids(socket_path, ["list-panes", "-a", "-F", "#{pane_id}"], "%"):
+        for hook in _PANE_HOOKS:
+            found = _read_hook_array(
+                socket_path,
+                ["show-options", "-Hp", "-t", pane_id],
+                "pane",
+                pane_id,
+                hook,
+                required=False,
+            )
+            if found is not None:
+                targets.append(found)
+    for session_id in _listed_ids(socket_path, ["list-sessions", "-F", "#{session_id}"], "$"):
+        for hook in _SESSION_HOOKS:
+            found = _read_hook_array(
+                socket_path,
+                ["show-options", "-H", "-t", session_id],
+                "session",
+                session_id,
+                hook,
+                required=False,
+            )
+            if found is not None:
+                targets.append(found)
+    return tuple(targets)
+
+
+def merge_hook_targets(socket_path: str, targets: tuple[HookTarget, ...] | list[HookTarget]) -> None:
+    """Merge ``[tmux-goto]`` into a previously read target list.
+
+    Each local write is guarded in the same tmux command by a fresh check
+    that the scope and its local array still exist. A target that disappeared
+    after ``targets`` was read is skipped, so an inherited hook is not copied
+    into a new local array. A body that differs from the ownership record is
+    left unchanged. The same named key is set again on reload, not appended.
+    """
+    owned = _read_hook_ownership(socket_path)
+    bodies = _plugin_bodies()
+    for target in targets:
+        if target.hook not in bodies:
+            continue
+        if target.plugin_body is not None and target.identity not in owned:
+            where = _target_label(target)
+            raise InstallError(f"{target.hook}[tmux-goto]{where} is already in use")
+    commands: list[str] = []
+    planned: list[HookTarget] = []
+    for target in targets:
+        if target.hook not in bodies:
+            continue
+        recorded = owned.get(target.identity)
+        if (
+            target.plugin_body is not None
+            and recorded is not None
+            and target.plugin_body != recorded[0]
+        ):
+            continue
+        planned.append(target)
+        if target.scope == "global":
+            commands.extend(
+                ["set-hook", "-g", f"{target.hook}[tmux-goto]", bodies[target.hook], ";"]
+            )
+            continue
+        commands.extend(
+            [
+                "if-shell",
+                "-F",
+                _array_exists_format(target),
+                _set_hook_command(target, bodies[target.hook]),
+                "",
+                ";",
+            ]
+        )
+    if commands:
+        commands.pop()
+        _tmux_ok(socket_path, commands, "cannot install hooks")
+    _sync_hook_ownership(socket_path, owned, planned)
+
+
+def _global_target(socket_path: str, hook: str, show_args: tuple[str, ...]) -> HookTarget:
+    found = _read_hook_array(
+        socket_path, list(show_args), "global", "", hook, required=True
+    )
+    plugin_body = None if found is None else found.plugin_body
+    return HookTarget("global", "", hook, plugin_body)
+
+
+def _raise_if_unowned(socket_path: str, targets: tuple[HookTarget, ...] | list[HookTarget]) -> None:
+    owned = _read_hook_ownership(socket_path)
+    for target in targets:
+        if target.plugin_body is None or target.identity in owned:
+            continue
+        where = _target_label(target)
+        raise InstallError(f"{target.hook}[tmux-goto]{where} is already in use")
+
+
+def _target_label(target: HookTarget) -> str:
+    if target.scope == "global":
+        return ""
+    return f" on {target.scope} {target.target}"
+
+
+def _plugin_bodies() -> dict[str, str]:
+    bodies: dict[str, str] = {}
+    for name, body in state_hooks():
+        hook, _bracket, key = name.partition("[")
+        if key != "tmux-goto]" or hook not in _HOOK_ORDER:
+            raise InstallError(f"unexpected hook name {name}")
+        bodies[hook] = body
+    return bodies
+
+
+def _listed_ids(socket_path: str, args: list[str], sigil: str) -> tuple[str, ...]:
+    result = run_tmux(socket_path, args)
+    if result.returncode != 0:
+        return ()
+    found: list[str] = []
+    seen: set[str] = set()
+    for line in result.stdout.splitlines():
+        if len(line) < 2 or line[0] != sigil or not line[1:].isdigit() or line in seen:
+            continue
+        seen.add(line)
+        found.append(line)
+    return tuple(found)
+
+
+def _read_hook_array(
+    socket_path: str,
+    show_args: list[str],
+    scope: str,
+    target: str,
+    hook: str,
+    *,
+    required: bool,
+) -> HookTarget | None:
+    fmt = _FIELD.join(
+        (
+            scope,
+            target,
+            hook,
+            "#{option_array_key}",
+            "#{option_has_array_key}",
+            "#{option_value}",
+        )
+    )
+    result = run_tmux(socket_path, [*show_args, "-F", fmt, hook])
+    if result.returncode != 0:
+        if required:
+            detail = result.stderr.strip()
+            raise InstallError(detail or f"cannot read {hook}")
+        return None
+    plugin_body: str | None = None
+    seen = False
+    for line in result.stdout.splitlines():
+        parts = line.split(_FIELD, 5)
+        if len(parts) != 6:
+            continue
+        seen = True
+        if parts[3] == "tmux-goto":
+            plugin_body = parts[5]
+    if not seen:
+        return None
+    return HookTarget(scope, target, hook, plugin_body)
+
+
+def _array_exists_format(target: HookTarget) -> str:
+    hook = target.hook
+    if target.scope == "window":
+        return (
+            "#{S:#{W:#{?#{==:#{window_id},"
+            + target.target
+            + "},#{O/w:#{?#{==:#{option_name},"
+            + hook
+            + "},1,}},}}}"
+        )
+    if target.scope == "pane":
+        return (
+            "#{S:#{W:#{P:#{?#{==:#{pane_id},"
+            + target.target
+            + "},#{O/p:#{?#{==:#{option_name},"
+            + hook
+            + "},1,}},}}}}"
+        )
+    if target.scope == "session":
+        return (
+            "#{S:#{?#{==:#{session_id},"
+            + target.target
+            + "},#{O/s:#{?#{==:#{option_name},"
+            + hook
+            + "},1,}},}}"
+        )
+    raise InstallError(f"cannot guard {target.scope} hook {hook}")
+
+
+def _set_hook_command(target: HookTarget, body: str) -> str:
+    name = _tmux_quote(f"{target.hook}[tmux-goto]")
+    quoted = _tmux_quote(body)
+    if target.scope == "window":
+        return f"set-hook -w -t {target.target} {name} {quoted}"
+    if target.scope == "pane":
+        return f"set-hook -p -t {target.target} {name} {quoted}"
+    if target.scope == "session":
+        return f"set-hook -t {target.target} {name} {quoted}"
+    raise InstallError(f"cannot set {target.scope} hook {target.hook}")
+
+
+def _unset_hook_command(scope: str, target: str, hook: str) -> str:
+    name = _tmux_quote(f"{hook}[tmux-goto]")
+    if scope == "global":
+        return f"set-hook -gu {name}"
+    if scope == "window":
+        return f"set-hook -uw -t {target} {name}"
+    if scope == "pane":
+        return f"set-hook -up -t {target} {name}"
+    if scope == "session":
+        return f"set-hook -u -t {target} {name}"
+    raise InstallError(f"cannot unset {scope} hook {hook}")
+
+
+def _tmux_quote(value: str) -> str:
+    """Quote one argument for tmux's command parser, not for a shell."""
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _ownership_option(scope: str, target: str, hook: str) -> str:
+    if hook not in _HOOK_ORDER:
+        raise InstallError(f"unexpected hook {hook}")
+    if scope == "global":
+        if target != "":
+            raise InstallError("invalid global hook target")
+        return f"{RUNTIME_HOOK_PREFIX}g-{hook}"
+    sigil = _SCOPE_SIGIL.get(scope)
+    if sigil is None or len(target) < 2 or target[0] != sigil or not target[1:].isdigit():
+        raise InstallError(f"invalid {scope} hook target")
+    code = {scope_name: code for code, scope_name in _CODE_SCOPE.items()}[scope]
+    return f"{RUNTIME_HOOK_PREFIX}{code}-{target[1:]}-{hook}"
+
+
+def _read_hook_ownership(socket_path: str) -> dict[tuple[str, str, str], tuple[str, str]]:
+    """Map ``(scope, target, hook)`` to ``(normalized body, option name)``."""
+    fmt = (
+        "#{?#{m:"
+        + RUNTIME_HOOK_PREFIX
+        + "*,#{option_name}},#{option_name}"
+        + _FIELD
+        + "#{option_value},}"
+    )
+    result = _tmux_ok(
+        socket_path,
+        ["show-options", "-s", "-F", fmt],
+        "cannot read hook ownership",
+    )
+    owned: dict[tuple[str, str, str], tuple[str, str]] = {}
+    for line in result.stdout.splitlines():
+        if not line.startswith(RUNTIME_HOOK_PREFIX):
+            continue
+        name, separator, body = line.partition(_FIELD)
+        if separator == "":
+            continue
+        identity = _parse_ownership_name(name)
+        if identity is None:
+            continue
+        owned[identity] = (body, name)
+    return owned
+
+
+def _parse_ownership_name(name: str) -> tuple[str, str, str] | None:
+    global_match = _OWNED_GLOBAL.fullmatch(name)
+    if global_match is not None:
+        hook = global_match.group(1)
+        if hook not in _HOOK_ORDER:
+            return None
+        return ("global", "", hook)
+    local_match = _OWNED_LOCAL.fullmatch(name)
+    if local_match is None:
+        return None
+    code, number, hook = local_match.groups()
+    if hook not in _HOOK_ORDER:
+        return None
+    scope = _CODE_SCOPE[code]
+    return (scope, f"{_SCOPE_SIGIL[scope]}{number}", hook)
+
+
+def _sync_hook_ownership(
+    socket_path: str,
+    previous: dict[tuple[str, str, str], tuple[str, str]],
+    planned: list[HookTarget],
+) -> None:
+    live = {target.identity: target for target in collect_hook_targets(socket_path)}
+    planned_ids = {target.identity for target in planned}
+    for identity, (_body, option) in previous.items():
+        current = live.get(identity)
+        if current is None or (identity in planned_ids and current.plugin_body is None):
+            _unset_server_option(socket_path, option)
+    for identity in planned_ids:
+        current = live.get(identity)
+        if current is None or current.plugin_body is None:
+            continue
+        _set_server_option(
+            socket_path,
+            _ownership_option(*identity),
+            current.plugin_body,
+        )
+
+
+def _remove_owned_hooks(socket_path: str) -> None:
+    owned = _read_hook_ownership(socket_path)
+    live = {target.identity: target for target in collect_hook_targets(socket_path)}
+    commands: list[str] = []
+    for identity, (body, _option) in owned.items():
+        current = live.get(identity)
+        if current is None or current.plugin_body is None or current.plugin_body != body:
+            continue
+        scope, target_id, hook = identity
+        if scope == "global":
+            commands.extend(["set-hook", "-gu", f"{hook}[tmux-goto]", ";"])
+            continue
+        guard = HookTarget(scope, target_id, hook, current.plugin_body)
+        commands.extend(
+            [
+                "if-shell",
+                "-F",
+                _array_exists_format(guard),
+                _unset_hook_command(scope, target_id, hook),
+                "",
+                ";",
+            ]
+        )
+    if commands:
+        commands.pop()
+        _tmux_ok(socket_path, commands, "cannot remove hooks")
+    for name in _hook_ownership_names(socket_path):
+        _unset_server_option(socket_path, name)
+
+
+def _hook_ownership_names(socket_path: str) -> tuple[str, ...]:
+    return tuple(
+        option for (_body, option) in _read_hook_ownership(socket_path).values()
+    )
+
+
+def _unset_server_option(socket_path: str, name: str) -> None:
+    result = run_tmux(socket_path, ["set-option", "-suq", name])
+    if result.returncode != 0:
+        detail = result.stderr.strip()
+        raise InstallError(detail or f"cannot clear {name}")
+
+
+def _tmux_ok(socket_path: str, args: list[str], message: str):
+    result = run_tmux(socket_path, args)
+    if result.returncode != 0:
+        detail = result.stderr.strip()
+        raise InstallError(detail or message)
+    return result

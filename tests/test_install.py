@@ -28,10 +28,14 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tmux_goto.config import ConfigError, load_name_settings, load_playback_audio
+from tmux_goto.bell import bell_pane_ids, cleanup_orphan_bells, read_pending_bells
 from tmux_goto.install import (
     InstallError,
+    collect_hook_targets,
     install_plugin,
+    merge_hook_targets,
     modal_geometry,
+    open_picker,
     socket_from_environ,
     uninstall_plugin,
 )
@@ -183,6 +187,24 @@ class ServerCase(unittest.TestCase):
     def _format(self, target, fmt):
         return self.tmux("display-message", "-p", "-t", target, fmt).stdout.strip()
 
+    def _assert_plugin_hook_once(self, *args):
+        text = self.tmux("show-hooks", *args).stdout
+        self.assertEqual(text.count("[tmux-goto]"), 1, text)
+
+    def _assert_installed_hooks_once(self):
+        for hook in ("pane-bell", "pane-exited", "window-pane-changed"):
+            self._assert_plugin_hook_once("-gw", hook)
+        for hook in ("session-window-changed", "client-session-changed", "client-attached"):
+            self._assert_plugin_hook_once("-g", hook)
+
+    def _assert_hooks_not_installed(self):
+        self.assertEqual(self.tmux("show-hooks", "-gw", "pane-bell").stdout, "pane-bell\n")
+        self.assertEqual(
+            self.tmux("show-hooks", "-g", "client-attached").stdout,
+            "client-attached\n",
+        )
+        self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-hook-g-pane-bell").stdout, "")
+
     def _wait_until(self, predicate, timeout=5, message=None):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -252,7 +274,6 @@ class ServerCase(unittest.TestCase):
 
 class InstallServerTest(ServerCase):
     def test_default_install_reload_and_server_scope(self):
-        before_hooks = self.tmux("show-hooks", "-g").stdout
         before_panes = self._pane_ids()
         install_plugin()
         install_plugin()
@@ -270,8 +291,7 @@ class InstallServerTest(ServerCase):
         recorded = self.tmux("show-options", "-sqv", "@goto-runtime-command").stdout
         live = self.tmux("list-keys", "-T", "prefix", "-F", "#{key_command}", "Tab").stdout
         self.assertEqual(recorded, live)
-        self.assertEqual(self.tmux("show-hooks", "-g").stdout, before_hooks)
-        self.assertEqual(self.tmux("show-hooks", "-g", "pane-bell").stdout, "pane-bell\n")
+        self._assert_installed_hooks_once()
         self.assertEqual(self.tmux("show-options", "-wqv", "@goto-feature-probe").stdout, "")
         self.assertEqual(self._pane_ids(), before_panes)
 
@@ -392,7 +412,7 @@ class InstallServerTest(ServerCase):
         self.assertIn("switch-mode", tab)
         self.assertNotIn("tmux-goto.py", tab)
         self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-key").stdout, "")
-        self.assertEqual(self.tmux("show-hooks", "-g", "pane-bell").stdout, "pane-bell\n")
+        self._assert_hooks_not_installed()
 
     def test_name_option_fixtures(self):
         self.tmux("rename-window", "-t", "alpha:0", "plain")
@@ -593,7 +613,7 @@ class InstallServerTest(ServerCase):
         self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-key").stdout, "")
         self.assertEqual(self.tmux("list-sessions", "-F", "#{session_id}").stdout, "$0\n")
         self.assertEqual(self.tmux("display-message", "-p", "#{pane_mode}").stdout.strip(), "")
-        self.assertEqual(self.tmux("show-hooks", "-g", "pane-bell").stdout, "pane-bell\n")
+        self._assert_hooks_not_installed()
         recorded = log.read_text()
         self.assertIn("%no-such-pane", recorded)
         self.assertNotIn("@goto-feature-probe", recorded)
@@ -659,6 +679,7 @@ class InstallServerTest(ServerCase):
         self.assertGreater(bell_at, modal_at)
         self.assertGreater(probe_at, bell_at)
         self.assertNotIn("bind-key", recorded)
+        self._assert_hooks_not_installed()
 
     def _run_goto(self):
         return subprocess.run(
@@ -1004,6 +1025,389 @@ class ConfigStartTest(ServerCase):
         self._assert_no_status_announcement("tmux-goto:")
         self._assert_not_view_mode()
         self._assert_default_binding_and_no_ownership()
+        self.assertEqual(self.tmux("show-hooks", "-gw", "pane-bell").stdout, "pane-bell\n")
+
+
+class HookLifecycleTest(ServerCase):
+    def test_local_hooks_survive_reload_and_uninstall(self):
+        window_id = self._format("alpha:0", "#{window_id}")
+        session_id = self._format("alpha:", "#{session_id}")
+        pane_id = self._format("alpha:0", "#{pane_id}")
+        self.tmux("set-hook", "-g", "pane-bell[aaa-user]", "display-message global-user")
+        self.tmux("set-hook", "-w", "-t", window_id, "pane-bell[aaa-user]", "display-message kept")
+        self.tmux("set-hook", "-w", "-t", window_id, "pane-bell[zzz-user]", "display-message later")
+        self.tmux("set-hook", "-w", "-t", window_id, "window-pane-changed", "")
+        self.tmux("set-hook", "-p", "-t", pane_id, "pane-exited", "")
+        self.tmux("set-hook", "-t", session_id, "client-attached[aaa-user]", "display-message session-user")
+        self.tmux("new-window", "-d", "-t", "alpha:", "--", "sleep", "600")
+        inherited = self._format("alpha:1", "#{window_id}")
+        before = self.tmux("show-hooks", "-w", "-t", window_id, "pane-bell").stdout
+
+        install_plugin()
+        install_plugin()
+        self._assert_installed_hooks_once()
+        merged = self.tmux("show-hooks", "-w", "-t", window_id, "pane-bell").stdout
+        self.assertEqual(merged.count("[tmux-goto]"), 1, merged)
+        self.assertEqual(merged.count("[aaa-user]"), 1, merged)
+        self.assertEqual(merged.count("[zzz-user]"), 1, merged)
+        self.assertLess(merged.index("[aaa-user]"), merged.index("[tmux-goto]"))
+        self.assertLess(merged.index("[tmux-goto]"), merged.index("[zzz-user]"))
+        for line in before.splitlines():
+            if "[tmux-goto]" in line:
+                continue
+            self.assertIn(line, merged)
+        self.assertIn(
+            "[tmux-goto]",
+            self.tmux("show-hooks", "-w", "-t", window_id, "window-pane-changed").stdout,
+        )
+        self.assertIn("[tmux-goto]", self.tmux("show-hooks", "-p", "-t", pane_id, "pane-exited").stdout)
+        self.assertIn(
+            "[tmux-goto]",
+            self.tmux("show-hooks", "-t", session_id, "client-attached").stdout,
+        )
+        self.assertEqual(self.tmux("show-options", "-Hw", "-t", inherited, "pane-bell").stdout, "")
+        self.assertIn("[aaa-user]", self.tmux("show-hooks", "-gw", "pane-bell").stdout)
+
+        self.tmux("set-hook", "-w", "-t", inherited, "pane-bell[aaa-user]", "display-message created")
+        install_plugin()
+        created = self.tmux("show-hooks", "-w", "-t", inherited, "pane-bell").stdout
+        self.assertIn("[aaa-user]", created)
+        self.assertEqual(created.count("[tmux-goto]"), 1, created)
+        self.assertEqual(self.tmux("show-hooks", "-w", "-t", window_id, "pane-bell").stdout, merged)
+
+        self.tmux("set-hook", "-uw", "-t", inherited, "pane-bell")
+        self.tmux("set-hook", "-w", "-t", inherited, "pane-bell[new-user]", "display-message replaced")
+        install_plugin()
+        replaced = self.tmux("show-hooks", "-w", "-t", inherited, "pane-bell").stdout
+        self.assertIn("[new-user]", replaced)
+        self.assertNotIn("[aaa-user]", replaced)
+        self.assertEqual(replaced.count("[tmux-goto]"), 1, replaced)
+
+        self.tmux("set-hook", "-uw", "-t", inherited, "pane-bell")
+        install_plugin()
+        self.assertEqual(self.tmux("show-options", "-Hw", "-t", inherited, "pane-bell").stdout, "")
+        self._assert_plugin_hook_once("-gw", "pane-bell")
+
+        self.tmux("set-hook", "-g", "pane-bell[tmux-goto]", "display-message user-changed")
+        self.tmux(
+            "set-hook",
+            "-w",
+            "-t",
+            window_id,
+            "pane-bell[tmux-goto]",
+            "display-message local-changed",
+        )
+        install_plugin()
+        self.assertIn(
+            "user-changed",
+            self.tmux("show-hooks", "-gw", "pane-bell").stdout,
+        )
+        self.assertIn(
+            "local-changed",
+            self.tmux("show-hooks", "-w", "-t", window_id, "pane-bell").stdout,
+        )
+        self.assertIn("kept", self.tmux("show-hooks", "-w", "-t", window_id, "pane-bell").stdout)
+        self._assert_plugin_hook_once("-gw", "window-pane-changed")
+
+        uninstall_plugin()
+        self.assertIn("user-changed", self.tmux("show-hooks", "-gw", "pane-bell").stdout)
+        self.assertIn("global-user", self.tmux("show-hooks", "-gw", "pane-bell").stdout)
+        self.assertEqual(
+            self.tmux("show-hooks", "-gw", "pane-bell").stdout.count("[tmux-goto]"),
+            1,
+        )
+        local = self.tmux("show-hooks", "-w", "-t", window_id, "pane-bell").stdout
+        self.assertIn("local-changed", local)
+        self.assertIn("kept", local)
+        self.assertIn("later", local)
+        self.assertEqual(self.tmux("show-hooks", "-gw", "window-pane-changed").stdout, "window-pane-changed\n")
+        self.assertEqual(
+            self.tmux("show-hooks", "-w", "-t", window_id, "window-pane-changed").stdout,
+            "window-pane-changed\n",
+        )
+        self.assertEqual(self.tmux("show-options", "-Hp", "-t", pane_id, "pane-exited").stdout, "pane-exited\n")
+        session_hooks = self.tmux("show-hooks", "-t", session_id, "client-attached").stdout
+        self.assertIn("session-user", session_hooks)
+        self.assertNotIn("[tmux-goto]", session_hooks)
+        self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-hook-g-pane-bell").stdout, "")
+        self.assertNotIn(
+            "tmux-goto.py",
+            self.tmux("list-keys", "-T", "prefix", "Tab", check=False).stdout,
+        )
+
+        with self.assertRaises(InstallError) as caught:
+            install_plugin()
+        self.assertIn("already in use", str(caught.exception))
+        self.assertIn("user-changed", self.tmux("show-hooks", "-gw", "pane-bell").stdout)
+        self.assertEqual(
+            self.tmux("show-hooks", "-gw", "window-pane-changed").stdout,
+            "window-pane-changed\n",
+        )
+        self.assertNotIn(
+            "tmux-goto.py",
+            self.tmux("list-keys", "-T", "prefix", "Tab", check=False).stdout,
+        )
+
+    def test_unowned_hook_blocks_install_before_changes(self):
+        self.tmux("set-hook", "-g", "pane-bell[tmux-goto]", "display-message foreign")
+        before_keys = self.tmux("list-keys", "-T", "prefix", "Tab").stdout
+        with self.assertRaises(InstallError) as caught:
+            install_plugin()
+        self.assertIn("already in use", str(caught.exception))
+        self.assertEqual(self.tmux("list-keys", "-T", "prefix", "Tab").stdout, before_keys)
+        self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-key").stdout, "")
+        self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-hook-g-pane-bell").stdout, "")
+        self.assertIn("foreign", self.tmux("show-hooks", "-gw", "pane-bell").stdout)
+        self.assertEqual(
+            self.tmux("show-hooks", "-gw", "window-pane-changed").stdout,
+            "window-pane-changed\n",
+        )
+        self.assertEqual(self.tmux("show-options", "-wqv", "@goto-feature-probe").stdout, "")
+
+    def test_stale_merge_skips_a_removed_array_and_scope(self):
+        install_plugin()
+        window_id = self._format("alpha:0", "#{window_id}")
+        self.tmux("set-hook", "-w", "-t", window_id, "pane-bell[aaa-user]", "display-message kept")
+        self.tmux("new-window", "-d", "-t", "alpha:", "--", "sleep", "600")
+        other = self._format("alpha:1", "#{window_id}")
+        self.tmux("set-hook", "-w", "-t", other, "pane-exited[aaa-user]", "display-message other")
+        targets = collect_hook_targets(self.sock)
+        self.assertTrue(any(target.target == window_id and target.hook == "pane-bell" for target in targets))
+        self.assertTrue(any(target.target == other and target.hook == "pane-exited" for target in targets))
+        self.tmux("set-hook", "-uw", "-t", window_id, "pane-bell")
+        self.tmux("kill-window", "-t", other)
+        merge_hook_targets(self.sock, targets)
+        self.assertEqual(self.tmux("show-options", "-Hw", "-t", window_id, "pane-bell").stdout, "")
+        self.assertNotIn(other, self.tmux("list-windows", "-a", "-F", "#{window_id}").stdout)
+        self._assert_installed_hooks_once()
+        self.assertNotIn(other, self.tmux("show-options", "-s").stdout)
+
+    def test_linked_window_runs_mark_and_ack_once(self):
+        log = Path(self.tmp.name) / "hook-log.txt"
+        window_id = self._format("alpha:0", "#{window_id}")
+        self.tmux("respawn-pane", "-k", "-t", window_id, "sh")
+        caller = self._format(window_id, "#{pane_id}")
+        other = self.tmux(
+            "split-window",
+            "-d",
+            "-t",
+            caller,
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "--",
+            "sh",
+        ).stdout.strip()
+        user = "run-shell " + shlex.quote(f"printf '%s\\n' user >> {shlex.quote(str(log))}")
+        ack = "run-shell " + shlex.quote(f"printf '%s\\n' ack >> {shlex.quote(str(log))}")
+        shadow = "run-shell " + shlex.quote(f"printf '%s\\n' global >> {shlex.quote(str(log))}")
+        self.tmux("set-hook", "-w", "-t", window_id, "pane-bell[aaa-user]", user)
+        self.tmux("set-hook", "-w", "-t", window_id, "window-pane-changed[aaa-user]", ack)
+        self.tmux("set-hook", "-g", "pane-bell[zzz-shadow]", shadow)
+        self.tmux("new-session", "-d", "-s", "beta", "--", "sleep", "600")
+        self.tmux("link-window", "-s", "alpha:0", "-t", "beta:1")
+        install_plugin()
+        listed = self.tmux("list-windows", "-a", "-F", "#{window_id}").stdout.splitlines()
+        self.assertGreaterEqual(listed.count(window_id), 2)
+        self.assertEqual(
+            self.tmux("show-hooks", "-w", "-t", window_id, "pane-bell").stdout.count("[tmux-goto]"),
+            1,
+        )
+        self.tmux("send-keys", "-t", other, "printf '\\a'", "Enter")
+        self._wait_until(lambda: other in read_pending_bells(self.sock) and log.is_file())
+        self.assertEqual(log.read_text().splitlines(), ["user"])
+        self._attach(80, 24)
+        self.tmux("select-pane", "-t", other)
+        self._wait_until(
+            lambda: other not in read_pending_bells(self.sock)
+            and log.read_text().splitlines().count("ack") >= 1
+        )
+        self.assertEqual(log.read_text().splitlines().count("ack"), 1)
+        self.assertNotIn("global", log.read_text())
+        self.assertNotIn(caller, read_pending_bells(self.sock))
+
+    def test_orphan_cleanup_follows_the_candidate_list(self):
+        install_plugin()
+        self.tmux("respawn-pane", "-k", "-t", "alpha:0", "sh")
+        living = self._format("alpha:0", "#{pane_id}")
+        doomed = self.tmux(
+            "split-window",
+            "-d",
+            "-t",
+            living,
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "--",
+            "sh",
+        ).stdout.strip()
+        self.tmux("new-session", "-d", "-s", "beta", "--", "sleep", "600")
+        detached = self._format("beta:", "#{pane_id}")
+        self.tmux("new-window", "-d", "-t", "alpha:", "-n", "stay", "--", "sh")
+        stayed = self._format("alpha:stay", "#{pane_id}")
+        self.tmux("set-option", "-w", "-t", "alpha:stay", "remain-on-exit", "on")
+        self.tmux("send-keys", "-t", stayed, "exit", "Enter")
+        self._wait_until(lambda: self._format(stayed, "#{pane_dead}") == "1")
+        modal = self.tmux(
+            "new-pane",
+            "-O",
+            "-K",
+            "-C",
+            "-s",
+            "default",
+            "-B",
+            "single",
+            "-x",
+            "40",
+            "-y",
+            "10",
+            "-X",
+            "0",
+            "-Y",
+            "0",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-t",
+            living,
+            "--",
+            "sleep",
+            "600",
+        ).stdout.strip()
+        self.tmux("link-window", "-s", "alpha:0", "-t", "beta:1")
+        for pane_id in (living, doomed, detached, stayed, modal):
+            self.tmux("set-option", "-s", f"@goto-bell-{pane_id}", "1")
+        self.tmux("kill-pane", "-t", doomed)
+        self.assertEqual(self.tmux("show-options", "-sqv", f"@goto-bell-{doomed}").stdout, "1\n")
+        self.assertNotIn(doomed, self._pane_ids())
+        candidates = bell_pane_ids(self.tmux("show-options", "-s").stdout)
+        self.assertIn(doomed, candidates)
+        self.assertIn(living, candidates)
+        created = self.tmux(
+            "split-window",
+            "-d",
+            "-t",
+            living,
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "--",
+            "sh",
+        ).stdout.strip()
+        self.tmux("set-option", "-s", f"@goto-bell-{created}", "1")
+        cleanup_orphan_bells(self.sock, candidates)
+        self.assertEqual(self.tmux("show-options", "-sqv", f"@goto-bell-{doomed}").stdout, "")
+        for pane_id in (living, detached, stayed, modal, created):
+            self.assertEqual(
+                self.tmux("show-options", "-sqv", f"@goto-bell-{pane_id}").stdout,
+                "1\n",
+                pane_id,
+            )
+            self.assertIn(pane_id, self._pane_ids())
+        cleanup_orphan_bells(self.sock, candidates)
+        self.assertEqual(self.tmux("show-options", "-sqv", f"@goto-bell-{created}").stdout, "1\n")
+        self.assertEqual(self.tmux("show-options", "-s").stdout.count(f"@goto-bell-{living}"), 1)
+
+        exited = self.tmux(
+            "split-window",
+            "-d",
+            "-t",
+            living,
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "--",
+            "sh",
+        ).stdout.strip()
+        self.tmux("set-option", "-s", f"@goto-bell-{exited}", "1")
+        self.tmux("send-keys", "-t", exited, "exit", "Enter")
+        self._wait_until(
+            lambda: exited not in self._pane_ids()
+            and self.tmux("show-options", "-sqv", f"@goto-bell-{exited}", check=False).stdout == ""
+        )
+
+    def test_install_reload_picker_and_restart_clear_only_dead_bells(self):
+        self.tmux("respawn-pane", "-k", "-t", "alpha:0", "sh")
+        living = self._format("alpha:0", "#{pane_id}")
+        self.tmux("set-option", "-s", f"@goto-bell-{living}", "1")
+        self.tmux("set-option", "-s", "@goto-bell-%999", "1")
+        install_plugin()
+        self.assertEqual(self.tmux("show-options", "-sqv", f"@goto-bell-{living}").stdout, "1\n")
+        self.assertEqual(self.tmux("show-options", "-sqv", "@goto-bell-%999").stdout, "")
+        install_plugin()
+        self.assertEqual(self.tmux("show-options", "-sqv", f"@goto-bell-{living}").stdout, "1\n")
+        missed = self.tmux(
+            "split-window",
+            "-d",
+            "-t",
+            living,
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "--",
+            "sh",
+        ).stdout.strip()
+        self.tmux("set-option", "-s", f"@goto-bell-{missed}", "1")
+        self.tmux("kill-pane", "-t", missed)
+        self.assertEqual(self.tmux("show-options", "-sqv", f"@goto-bell-{missed}").stdout, "1\n")
+        install_plugin()
+        self.assertEqual(self.tmux("show-options", "-sqv", f"@goto-bell-{missed}").stdout, "")
+        self.assertEqual(self.tmux("show-options", "-sqv", f"@goto-bell-{living}").stdout, "1\n")
+
+        self.tmux("set-option", "-s", "@goto-bell-%998", "1")
+        open_picker()
+        modal = self._wait_modal()
+        self._wait_until(lambda: self.tmux("show-options", "-sqv", "@goto-bell-%998").stdout == "")
+        self.assertEqual(self.tmux("show-options", "-sqv", f"@goto-bell-{living}").stdout, "1\n")
+        self.tmux("send-keys", "-t", modal, "q")
+        self._wait_until(lambda: modal not in self._pane_ids())
+
+        uninstall_plugin()
+        self._assert_hooks_not_installed()
+        self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-key").stdout, "")
+        install_plugin()
+        self._assert_installed_hooks_once()
+        self.assertEqual(self.tmux("list-keys", "-T", "prefix").stdout.count("tmux-goto.py"), 1)
+
+        subprocess.run(
+            ["tmux", "-S", self.sock, "kill-server"],
+            capture_output=True,
+            env=self.env,
+            check=False,
+        )
+        restarted = subprocess.run(
+            [
+                "tmux",
+                "-S",
+                self.sock,
+                "-f",
+                "/dev/null",
+                "new-session",
+                "-d",
+                "-s",
+                "alpha",
+                "-x",
+                "80",
+                "-y",
+                "24",
+                "--",
+                "sleep",
+                "600",
+            ],
+            capture_output=True,
+            text=True,
+            env=self.env,
+            check=False,
+        )
+        self.assertEqual(restarted.returncode, 0, restarted.stderr)
+        os.environ["TMUX"] = self._server_tmux_env()
+        self.env["TMUX"] = os.environ["TMUX"]
+        self._assert_hooks_not_installed()
+        self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-key").stdout, "")
+        self.assertNotIn("@goto-bell-", self.tmux("show-options", "-s").stdout)
+        install_plugin()
+        self._assert_installed_hooks_once()
+        self.assertEqual(self.tmux("list-keys", "-T", "prefix").stdout.count("tmux-goto.py"), 1)
 
 
 if __name__ == "__main__":

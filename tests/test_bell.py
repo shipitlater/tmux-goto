@@ -33,6 +33,8 @@ from tmux_goto.bell import (
     RETURN_CLIENT_OPTION,
     RETURN_PANE_OPTION,
     RETURN_PICKER_OPTION,
+    bell_pane_ids,
+    orphan_cleanup_argv,
     parse_pending_bells,
     read_pending_bells,
     state_hooks,
@@ -70,6 +72,41 @@ class ParsePendingBellsTest(unittest.TestCase):
             ]
         )
         self.assertEqual(parse_pending_bells(text), {"%1", "%2"})
+
+    def test_orphan_cleanup_checks_each_candidate_in_one_command(self):
+        text = "\n".join(
+            [
+                "@goto-bell-%10 1",
+                "@goto-bell-%2 0",
+                '@goto-bell-%2 "1"',
+                "@goto-bell-sound off",
+                "@goto-return-pane %4",
+                "@goto-bell-%x 1",
+                "@goto-bell- 1",
+            ]
+        )
+        self.assertEqual(bell_pane_ids(text), ("%2", "%10"))
+        self.assertEqual(
+            orphan_cleanup_argv(["%42"]),
+            [
+                "if-shell",
+                "-F",
+                "#{S:#{W:#{P:#{?#{==:#{pane_id},%42},1,}}}}",
+                "",
+                "set-option -suq @goto-bell-%42",
+            ],
+        )
+        two = orphan_cleanup_argv(["%1", "%2"])
+        self.assertEqual(two.count(";"), 1)
+        self.assertNotIn("run-shell", two)
+        self.assertNotIn("-b", two)
+        self.assertEqual(two[0], "if-shell")
+        self.assertEqual(two[1], "-F")
+        self.assertEqual(two[3], "")
+        self.assertEqual(two[4], "set-option -suq @goto-bell-%1")
+        for pane_id in ("", "42", "%", "%42x", "%42;id", "%%1"):
+            with self.assertRaises(ValueError):
+                orphan_cleanup_argv([pane_id])
 
 
 class BellStateTest(unittest.TestCase):
