@@ -23,7 +23,7 @@ from tmux_goto.config import (
 )
 from tmux_goto.install import (
     InstallError,
-    install_plugin,
+    run_lifecycle,
     modal_geometry,
     open_shell_command,
     socket_from_environ,
@@ -51,11 +51,23 @@ class ConfigContractTest(unittest.TestCase):
         os.environ["PATH"] = str(ROOT / "tests")
         try:
             with self.assertRaises(InstallError) as caught:
-                install_plugin()
+                run_lifecycle("install")
         finally:
             self._restore("TMUX", saved[0])
             self._restore("PATH", saved[1])
         self.assertIn("TMUX is not set", str(caught.exception))
+
+    def test_every_lifecycle_command_rejects_invalid_pid_before_calling_tmux(self):
+        saved = os.environ.get("TMUX"), os.environ.get("PATH")
+        os.environ["TMUX"] = "/unused-owned-socket,invalid,0"
+        os.environ["PATH"] = str(ROOT / "tests")
+        try:
+            for command in ("install", "finish-install", "open", "uninstall"):
+                with self.subTest(command=command), self.assertRaisesRegex(InstallError, "server PID"):
+                    run_lifecycle(command)
+        finally:
+            self._restore("TMUX", saved[0])
+            self._restore("PATH", saved[1])
 
     def test_geometry_uses_120_only_above_150(self):
         self.assertEqual(modal_geometry(151, 40)[:2], (120, 26))

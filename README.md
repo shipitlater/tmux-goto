@@ -90,3 +90,16 @@ From this directory:
 python3 -m unittest discover -s tests
 sh -n goto.tmux
 ```
+
+The tests create owned temporary servers with explicit `-S` sockets and use fake audio players or disable plugin audio. They do not use your running server or personal tmux configuration.
+
+TPM is cloned for its loader test unless `TMUX_GOTO_TPM_SOURCE` names a local Git checkout. The optional Glacier integration test requires `TMUX_GOTO_GLACIER_SOURCE` at commit `82270d180477f90f9912f7a1b624040a64a8fdca`; it is skipped when that variable is unset. Both local sources are read with `git archive` at a fixed commit, copied into temporary fixtures, and never executed from their original install directories. The tests print the commits they use.
+
+To include Glacier and use an existing TPM checkout without a network fetch:
+
+```sh
+export TMUX_GOTO_TPM_SOURCE=/path/to/tpm
+export TMUX_GOTO_GLACIER_SOURCE=/path/to/tmux-glacier
+python3 -m unittest discover -s tests
+sh -n goto.tmux
+```

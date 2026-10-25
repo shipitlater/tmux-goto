@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 from test_install import ROOT, ServerCase, copy_plugin
 from tmux_goto import sound
-from tmux_goto.install import _tmux_quote
+from tmux_goto.tmux import _tmux_quote
 from tmux_goto.bell import read_pending_bells
 from tmux_goto.config import AudioSettings, BUNDLED_SOUND
 
@@ -312,7 +312,10 @@ class SoundTest(unittest.TestCase):
 
 class AudioHookTest(ServerCase):
     def _socket_path(self):
-        return str(Path(self.tmp.name) / "s,'\"\\$MARK${MARK}#{pid}##{pid}#(printf x)")
+        # macOS's default temporary root leaves too little sockaddr_un space.
+        self.socket_tmp = tempfile.TemporaryDirectory(prefix="goto-s-", dir="/tmp")
+        self.addCleanup(self.socket_tmp.cleanup)
+        return str(Path(self.socket_tmp.name) / "s,'\"\\$MARK${MARK}#{pid}##{pid}#(printf x)")
 
     def setUp(self):
         super().setUp()
@@ -391,7 +394,7 @@ class AudioHookTest(ServerCase):
 
     def _install(self):
         result = subprocess.run(
-            [sys.executable, "-B", str(self.plugin / "tmux-goto.py"), "install"],
+            [str(self.plugin / "goto.tmux")],
             capture_output=True, text=True, env=self.env,
         )
         self.assertEqual((result.returncode, result.stderr), (0, ""))
@@ -420,11 +423,7 @@ class AudioHookTest(ServerCase):
         release = self.base / "release"
         self.control.write_text(json.dumps({"pw-play": {"release": str(release)}}))
         self._attach(120, 40)
-        opened = subprocess.run(
-            [sys.executable, "-B", str(self.plugin / "tmux-goto.py"), "open"],
-            capture_output=True, text=True, env=self.env,
-        )
-        self.assertEqual((opened.returncode, opened.stderr), (0, ""))
+        os.write(self.master, b"\x02\t")
         modal = self._wait_modal()
         self._wait_capture(modal, "j/k: row")
         self._ring(pane)
@@ -537,21 +536,22 @@ class AudioHookTest(ServerCase):
                 self.assertEqual(result.stdout, value.encode() + b"\n")
 
     def test_socket_aliases_share_one_server_lock(self):
-        alias = self.base / "alias.sock"
+        socket_root = Path(self.socket_tmp.name)
+        alias = socket_root / "alias.sock"
         alias.symlink_to(self.sock)
-        directory_alias = self.base / "directory-alias"
-        directory_alias.symlink_to(self.base, target_is_directory=True)
-        (self.base / "subdir").mkdir()
+        directory_alias = socket_root / "directory-alias"
+        directory_alias.symlink_to(socket_root, target_is_directory=True)
+        (socket_root / "subdir").mkdir()
         connections = [
             str(alias), str(directory_alias / Path(self.sock).name),
-            str(self.base / "subdir" / ".." / Path(self.sock).name), "alias.sock",
+            str(socket_root / "subdir" / ".." / Path(self.sock).name), "alias.sock",
         ]
         self.lock_sockets.update(connections)
         expected_identity = self.tmux("display-message", "-p", "#{pid}\n#{socket_path}").stdout
         for connection in connections:
             result = subprocess.run(
                 ["tmux", "-S", connection, "display-message", "-p", "#{pid}\n#{socket_path}"],
-                capture_output=True, text=True, cwd=self.base, env=self.env,
+                capture_output=True, text=True, cwd=socket_root, env=self.env,
             )
             self.assertEqual((result.returncode, result.stdout), (0, expected_identity))
         release = self.base / "release"
@@ -563,7 +563,7 @@ class AudioHookTest(ServerCase):
                 [sys.executable, "-B", str(self.plugin / "tmux-goto.py"), "sound",
                  "--socket", connection, "--server-pid", self.pid],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                cwd=self.base, env=self.env,
+                cwd=socket_root, env=self.env,
             )
             workers.append(worker)
             return worker
@@ -631,6 +631,14 @@ class AudioHookTest(ServerCase):
         self.assertNotIn("tmux-goto:", capture)
         self.assertNotIn("player stderr", capture)
         self.assertEqual(self.tmux("display-message", "-p", "-t", pane, "#{pane_mode}").stdout.strip(), "")
+        self._attach(120, 40)
+        os.write(self.master, b"\x02\t")
+        modal = self._wait_modal()
+        self._wait_capture(modal, "j/k: row")
+        self.tmux("send-keys", "-t", modal, "/", "s", "h")
+        self._wait_capture(modal, "/ sh")
+        self.tmux("send-keys", "-t", modal, "C-c")
+        self._wait_until(lambda: modal not in self._pane_ids())
 
     def test_reload_updates_owned_mark_hook_and_keeps_one_audio_request(self):
         from tmux_goto.bell import MARK_HOOK_BODY
@@ -674,3 +682,43 @@ class AudioHookTest(ServerCase):
         self.tmux("kill-server")
         self._wait_until(lambda: not process_exists(player_pid), timeout=11)
         self.assertLess(time.monotonic() - started, 10.5)
+
+    def test_running_old_worker_does_not_block_or_modify_restarted_server(self):
+        old_pid = self.pid
+        pane = self._bell_pane()
+        self.control.write_text(json.dumps({"pw-play": {"delay": 30, "ignore_term": True}}))
+        self._ring(pane)
+        self._wait_until(lambda: len(events(self.log)) == 1)
+        player_pid = events(self.log)[0]["pid"]
+        self.assertTrue(process_exists(player_pid))
+        self.tmux("kill-server")
+        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "alpha", "--", "sleep", "600")
+        self.pid = self.tmux("display-message", "-p", "#{pid}").stdout.strip()
+        self.server_pids.add(self.pid)
+        self.assertNotEqual(old_pid, self.pid)
+        self.env["TMUX"] = self._server_tmux_env()
+        self.assertNotIn("@goto-runtime-", self.tmux("show-options", "-s").stdout)
+        self.assertFalse(read_pending_bells(self.sock))
+        for name in ("HOME", "TMPDIR", "PATH", "FAKE_CONTROL", "FAKE_LOG", "SOUND_SOCKET", "REAL_TMUX", "SOUND_REQUESTS", "MARK"):
+            self.tmux("set-environment", "-g", name, self.env[name])
+        self.tmux("set-option", "-g", "@goto-bell-sound", "on")
+        self.tmux("set-option", "-g", "@goto-bell-sound-file", str(self.audio))
+        self.control.write_text("{}")
+        self._install()
+        installed = self.tmux("show-options", "-s").stdout
+        fresh = self._bell_pane()
+        self._ring(fresh)
+        self._wait_until(lambda: len(events(self.log)) == 2)
+        self.assertTrue(process_exists(player_pid), "new playback must not wait for the old server's lock")
+        self._attach(120, 40)
+        os.write(self.master, b"\x02\t")
+        picker = self._wait_modal()
+        self._wait_capture(picker, "j/k: row")
+        self.tmux("send-keys", "-t", picker, "q")
+        self._wait_until(lambda: picker not in self._pane_ids())
+        self._wait_until(lambda: not process_exists(player_pid), timeout=11)
+        self.assertIn(fresh, read_pending_bells(self.sock))
+        self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-key").stdout, "Tab\n")
+        for line in installed.splitlines():
+            if line.startswith("@goto-runtime-"):
+                self.assertIn(line, self.tmux("show-options", "-s").stdout)

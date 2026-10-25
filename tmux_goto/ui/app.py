@@ -10,14 +10,14 @@ import os
 import select
 import time
 
-from tmux_goto.bell import arm_return_event, cleanup_orphan_bells, read_pending_bells
+from tmux_goto.bell import cleanup_orphan_bells, read_pending_bells
+from tmux_goto.install import server_identity_from_environ
 from tmux_goto.tmux import (
-    MISSING_TARGET_MESSAGE,
-    display_client_message,
+    guard_worker_server,
     load_pane_records,
     queue_picker_handoff,
     set_picker_border,
-    target_pane_id,
+    read_server_pid,
 )
 from tmux_goto.tree import (
     RawPaneRecord,
@@ -54,6 +54,7 @@ class PickerApp:
         self.orig_window_id = orig_window_id
         self.orig_pane_id = orig_pane_id
         self.picker_pane_id = os.environ.get("TMUX_PANE", "")
+        self.server_pid: str | None = None
 
         self.all_nodes = []
         self.visible_nodes = []
@@ -69,8 +70,15 @@ class PickerApp:
 
     def run(self) -> int:
         """Load tmux metadata, then run the event loop. Return a process exit code."""
-        self.fetch_data()
-        return self.event_loop()
+        if os.environ.get("TMUX"):
+            socket_path, server_pid = server_identity_from_environ()
+            if socket_path == self.socket_path:
+                self.server_pid = server_pid
+        if self.server_pid is None:
+            self.server_pid = read_server_pid(self.socket_path)
+        with guard_worker_server(self.socket_path, self.server_pid):
+            self.fetch_data()
+            return self.event_loop()
 
     def fetch_data(self) -> None:
         """Read pane metadata once and place the cursor on the original pane.
@@ -361,28 +369,14 @@ class PickerApp:
         """Restore the tty, then switch the client or report a vanished target."""
         if self._terminal is not None:
             self._terminal.restore()
-        # A dead pane id can still resolve to a different live pane. Require the
-        # representative pane recorded on the node.
-        live_pane = target_pane_id(self.socket_path, node.target)
-        if not live_pane or (node.target_pane_id and live_pane != node.target_pane_id):
-            # The picker process is about to exit. Arm the return before that
-            # activation, or the visit hook would ack the pane we failed to leave.
-            arm_return_event(
-                self.socket_path,
-                self.client_tty,
-                self.orig_pane_id,
-                self.picker_pane_id,
-            )
-            display_client_message(self.socket_path, self.client_tty, MISSING_TARGET_MESSAGE)
-            return 1
-        queue_picker_handoff(
+        return queue_picker_handoff(
             self.socket_path,
             self.picker_pane_id,
             self.client_tty,
             node.target,
-            self.orig_pane_id,
+            node.target_pane_id,
+            server_pid=self.server_pid,
         )
-        return 0
 
     def apply_bell_state(self, pending: set[str]) -> bool:
         """Set ``has_bell`` on pane rows from pane ids. Return whether any changed.

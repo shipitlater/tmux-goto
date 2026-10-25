@@ -15,9 +15,12 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from tmux_goto.bell import cleanup_orphan_bells, state_hooks
+from tmux_goto.bell import (
+    CLOSE_HOOK_NAME, CLOSING_OPTION, cleanup_orphan_bells,
+    close_boundary_hooks, state_hooks,
+)
 from tmux_goto.config import load_key_setting, load_name_settings
-from tmux_goto.tmux import run_tmux
+from tmux_goto.tmux import _tmux_quote, guard_worker_server, run_tmux
 
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +36,7 @@ _SESSION_HOOKS = (
     "session-window-changed",
     "client-session-changed",
     "client-attached",
+    "after-set-hook",
 )
 _HOOK_ORDER = _WINDOW_HOOKS + _SESSION_HOOKS
 _OWNED_GLOBAL = re.compile(r"^@goto-runtime-hook-g-([a-z0-9-]+)$")
@@ -92,6 +96,16 @@ def socket_from_environ(tmux_env: str) -> str:
     return socket_path
 
 
+def server_identity_from_environ() -> tuple[str, str]:
+    """Capture the socket and server PID supplied by the invoking tmux server."""
+    tmux_env = os.environ.get("TMUX", "")
+    socket_path = socket_from_environ(tmux_env)
+    server_pid = tmux_env.rsplit(",", 2)[1]
+    if not server_pid.isdigit():
+        raise InstallError("cannot parse the tmux server PID from TMUX")
+    return socket_path, server_pid
+
+
 def modal_geometry(window_width: int, window_height: int) -> tuple[int, int, int, int]:
     """Return ``(width, height, x, y)`` for a centered modal pane.
 
@@ -105,7 +119,30 @@ def modal_geometry(window_width: int, window_height: int) -> tuple[int, int, int
     return pane_width, pane_height, pos_x, pos_y
 
 
-def install_plugin() -> None:
+def run_lifecycle(command: str, context: tuple[str, str, str, str] | None = None) -> None:
+    """Run a lifecycle command only on the server that invoked it.
+
+    Pin socket and PID once, before any feature probe or query. Every tmux
+    command checks that PID in the same queue as its reads and mutations,
+    so a delayed install, reload, open, or uninstall cannot reach a new
+    server that reuses the socket and pane IDs.
+    """
+    try:
+        socket_path, server_pid = server_identity_from_environ()
+        with guard_worker_server(socket_path, server_pid):
+            if command == "install":
+                _install_plugin(socket_path)
+            elif command == "finish-install":
+                _finish_install(socket_path)
+            elif command == "uninstall":
+                _uninstall_plugin(socket_path)
+            else:
+                _open_picker(socket_path, context)
+    except FileNotFoundError as exc:
+        raise InstallError("tmux is required") from exc
+
+
+def _install_plugin(socket_path: str) -> None:
     """Validate the server and options, then install the binding and hooks.
 
     Modal panes and ``pane-bell`` are checked immediately. The key and the
@@ -115,50 +152,112 @@ def install_plugin() -> None:
     only against a window the user already has. When startup has not created
     one yet, a background job does that work after it appears.
     """
-    try:
-        socket_path = socket_from_environ(os.environ.get("TMUX", ""))
-        require_server_features(socket_path)
-        key = load_key_setting(socket_path)
-        _require_bindable_key(socket_path, key)
-        load_name_settings(socket_path)
-        if _existing_window(socket_path) is None:
-            _raise_if_unowned(socket_path, collect_hook_targets(socket_path))
-            _schedule_window_install(socket_path)
-            return
-        _install_on_existing_window(socket_path, key)
-    except FileNotFoundError as exc:
-        raise InstallError("tmux is required") from exc
+    require_server_features(socket_path)
+    key = load_key_setting(socket_path)
+    _require_bindable_key(socket_path, key)
+    load_name_settings(socket_path)
+    if _existing_window(socket_path) is None:
+        _raise_if_unowned(socket_path, collect_hook_targets(socket_path))
+        _check_boundary_hooks(socket_path)
+        _schedule_window_install(socket_path)
+        return
+    _install_on_existing_window(socket_path, key)
 
 
-def finish_install() -> None:
+def _finish_install(socket_path: str) -> None:
     """Probe option iteration and bind once the user's window exists.
 
     Scheduled only after modal panes, pane-bell, the key, and the name
     options have been accepted. This does not create a session or schedule
     another job. A later rejection raises and does not change a binding.
     """
-    try:
-        socket_path = socket_from_environ(os.environ.get("TMUX", ""))
-        if _wait_for_user_window(socket_path) is None:
-            return
-        key = load_key_setting(socket_path)
-        _require_bindable_key(socket_path, key)
-        load_name_settings(socket_path)
-        _install_on_existing_window(socket_path, key)
-    except FileNotFoundError as exc:
-        raise InstallError("tmux is required") from exc
+    if _wait_for_user_window(socket_path) is None:
+        return
+    key = load_key_setting(socket_path)
+    _require_bindable_key(socket_path, key)
+    load_name_settings(socket_path)
+    _install_on_existing_window(socket_path, key)
 
 
 def _install_on_existing_window(socket_path: str, key: str) -> None:
     targets = collect_hook_targets(socket_path)
     _raise_if_unowned(socket_path, targets)
+    changed = _check_boundary_hooks(socket_path)
     _require_option_iteration(socket_path)
     apply_binding(socket_path, key)
     merge_hook_targets(socket_path, targets)
+    _install_boundary_hooks(socket_path, changed)
     try:
         cleanup_orphan_bells(socket_path)
     except RuntimeError as exc:
         raise InstallError(str(exc)) from exc
+
+
+def ensure_picker_close_hook(socket_path: str) -> None:
+    """Install only the close executor for a direct picker without an installer.
+
+    Reuse native hook merging and normalized ownership. Other hooks and the
+    binding are not installed here. An executor the user changed is preserved
+    and rejected before a close request can run it.
+    """
+    hook = CLOSE_HOOK_NAME.partition("[")[0]
+    targets = collect_hook_targets(socket_path, (hook,))
+    _raise_if_unowned(socket_path, targets)
+    owned = _read_hook_ownership(socket_path)
+    for target in targets:
+        if target.plugin_body is not None and target.plugin_body != owned[target.identity][0]:
+            raise InstallError(f"{CLOSE_HOOK_NAME}{_target_label(target)} was changed")
+    changed = _check_boundary_hooks(socket_path)
+    if changed:
+        raise InstallError(f"{next(iter(changed))} was changed")
+    merge_hook_targets(socket_path, targets)
+    _install_boundary_hooks(socket_path, changed)
+
+
+def _read_boundary_hook(socket_path: str, name: str) -> str | None:
+    result = _tmux_ok(socket_path, ["show-options", "-gqv", name], f"cannot read {name}")
+    return None if result.stdout == "" else result.stdout.removesuffix("\n")
+
+
+def _check_boundary_hooks(socket_path: str) -> set[str]:
+    """Reject an unowned scalar hook or a local option that shadows its code."""
+    changed = set()
+    hooks = close_boundary_hooks()
+    for name, owner, _body in hooks:
+        live = _read_boundary_hook(socket_path, name)
+        owned = _read_server_option(socket_path, owner)
+        if live is not None and owned is None:
+            raise InstallError(f"{name} is already in use")
+        if live is not None and live != owned:
+            changed.add(name)
+    local = "".join("#{?#{==:#{option_name}," + name + "},1,}" for name, _owner, _body in hooks)
+    for args in (
+        ["list-sessions", "-F", "#{O/s:" + local + "}"],
+        ["list-panes", "-a", "-F", "#{O/w:" + local + "}#{O/p:" + local + "}"],
+    ):
+        result = run_tmux(socket_path, args)
+        if result.returncode == 0 and result.stdout.strip():
+            raise InstallError("a picker close hook is already in use on a local scope")
+    return changed
+
+
+def _install_boundary_hooks(socket_path: str, changed: set[str]) -> None:
+    for name, owner, body in close_boundary_hooks():
+        if name in changed:
+            continue
+        _tmux_ok(socket_path, ["set-hook", "-g", name, body], f"cannot install {name}")
+        normalized = _read_boundary_hook(socket_path, name)
+        if normalized is None:
+            raise InstallError(f"cannot read the installed {name}")
+        _set_server_option(socket_path, owner, normalized)
+
+
+def _remove_boundary_hooks(socket_path: str) -> None:
+    for name, owner, _body in close_boundary_hooks():
+        owned = _read_server_option(socket_path, owner)
+        if owned is not None and _read_boundary_hook(socket_path, name) == owned:
+            _tmux_ok(socket_path, ["set-hook", "-gu", name], f"cannot remove {name}")
+        _unset_server_option(socket_path, owner)
 
 
 def _schedule_window_install(socket_path: str) -> None:
@@ -171,14 +270,14 @@ def _schedule_window_install(socket_path: str) -> None:
     command = (
         f"{shell_quote(sys.executable)} -B {shell_quote(str(PICKER_ENTRY))}"
         " finish-install >/dev/null 2>&1"
-    ).replace("#{", "##{")
+    ).replace("#", "##")
     result = run_tmux(socket_path, ["run-shell", "-b", command])
     if result.returncode != 0:
         detail = result.stderr.strip()
         raise InstallError(detail or "cannot schedule the picker install")
 
 
-def uninstall_plugin() -> None:
+def _uninstall_plugin(socket_path: str) -> None:
     """Remove owned hooks and the owned picker binding.
 
     A ``[tmux-goto]`` body that no longer matches the ownership record stays.
@@ -186,79 +285,73 @@ def uninstall_plugin() -> None:
     are cleared after the owned entries are unset, including records whose
     scope has already disappeared.
     """
-    try:
-        socket_path = socket_from_environ(os.environ.get("TMUX", ""))
-        _remove_owned_hooks(socket_path)
-        owned_key, owned_command = _read_ownership(socket_path)
-        if owned_key is not None and owned_command is not None:
-            _release_if_owned(socket_path, owned_key, owned_command)
-        _clear_ownership(socket_path)
-    except FileNotFoundError as exc:
-        raise InstallError("tmux is required") from exc
+    _remove_owned_hooks(socket_path)
+    _remove_boundary_hooks(socket_path)
+    owned_key, owned_command = _read_ownership(socket_path)
+    if owned_key is not None and owned_command is not None:
+        _release_if_owned(socket_path, owned_key, owned_command)
+    _clear_ownership(socket_path)
+    _unset_server_option(socket_path, CLOSING_OPTION)
 
 
-def open_picker() -> None:
+def _open_picker(socket_path: str, context: tuple[str, str, str, str] | None) -> None:
     """Capture the caller's context, then open the modal picker pane."""
-    try:
-        socket_path = socket_from_environ(os.environ.get("TMUX", ""))
-        client, session, window, pane, width, height = _capture_context(socket_path)
-        pane_width, pane_height, pos_x, pos_y = modal_geometry(width, height)
-        created = run_tmux(
+    client, session, window, pane, width, height = _capture_context(socket_path, context)
+    pane_width, pane_height, pos_x, pos_y = modal_geometry(width, height)
+    created = run_tmux(
+        socket_path,
+        [
+            "new-pane",
+            "-O",
+            "-K",
+            "-C",
+            "-s",
+            "default",
+            "-B",
+            "single",
+            "-x",
+            str(pane_width),
+            "-y",
+            str(pane_height),
+            "-X",
+            str(pos_x),
+            "-Y",
+            str(pos_y),
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-t",
+            pane,
+            "--",
+            sys.executable,
+            "-B",
+            str(PICKER_ENTRY),
+            "--socket",
             socket_path,
-            [
-                "new-pane",
-                "-O",
-                "-K",
-                "-C",
-                "-s",
-                "default",
-                "-B",
-                "single",
-                "-x",
-                str(pane_width),
-                "-y",
-                str(pane_height),
-                "-X",
-                str(pos_x),
-                "-Y",
-                str(pos_y),
-                "-P",
-                "-F",
-                "#{pane_id}",
-                "-t",
-                pane,
-                "--",
-                sys.executable,
-                "-B",
-                str(PICKER_ENTRY),
-                "--socket",
-                socket_path,
-                "--client",
-                client,
-                "--session",
-                session,
-                "--window",
-                window,
-                "--pane",
-                pane,
-            ],
-        )
-        if created.returncode != 0:
-            detail = created.stderr.strip()
-            raise InstallError(detail or "cannot open the picker")
-        lines = created.stdout.strip().splitlines()
-        modal = lines[-1] if lines else ""
-        if not modal.startswith("%"):
-            raise InstallError("cannot open the picker")
-        remain = run_tmux(
-            socket_path,
-            ["set-option", "-p", "-t", modal, "remain-on-exit", "off"],
-        )
-        if remain.returncode != 0:
-            detail = remain.stderr.strip()
-            raise InstallError(detail or "cannot set remain-on-exit")
-    except FileNotFoundError as exc:
-        raise InstallError("tmux is required") from exc
+            "--client",
+            client,
+            "--session",
+            session,
+            "--window",
+            window,
+            "--pane",
+            pane,
+        ],
+    )
+    if created.returncode != 0:
+        detail = created.stderr.strip()
+        raise InstallError(detail or "cannot open the picker")
+    lines = created.stdout.strip().splitlines()
+    modal = lines[-1] if lines else ""
+    if not modal.startswith("%"):
+        raise InstallError("cannot open the picker")
+    remain = run_tmux(
+        socket_path,
+        ["set-option", "-p", "-t", modal, "remain-on-exit", "off"],
+    )
+    if remain.returncode != 0:
+        detail = remain.stderr.strip()
+        raise InstallError(detail or "cannot set remain-on-exit")
 
 
 def require_server_features(socket_path: str) -> None:
@@ -403,15 +496,18 @@ def _probe_option_iteration(socket_path: str, window_id: str) -> None:
         run_tmux(socket_path, ["set-option", "-wuq", "-t", window_id, _PROBE_OPTION])
 
 
-def _capture_context(socket_path: str) -> tuple[str, str, str, str, int, int]:
+def _capture_context(
+    socket_path: str, context: tuple[str, str, str, str] | None = None
+) -> tuple[str, str, str, str, int, int]:
     """Read the client and the original pane before a modal pane exists."""
+    args = ["display-message", "-p"]
+    if context is not None:
+        _client, session, window, pane = context
+        args.extend(["-t", f"{session}:{window}.{pane}"])
+    args.append("#{client_tty}\x1f#{session_id}\x1f#{window_id}\x1f#{pane_id}\x1f#{window_width}\x1f#{window_height}")
     result = run_tmux(
         socket_path,
-        [
-            "display-message",
-            "-p",
-            "#{client_tty}\x1f#{session_id}\x1f#{window_id}\x1f#{pane_id}\x1f#{window_width}\x1f#{window_height}",
-        ],
+        args,
     )
     if result.returncode != 0:
         detail = result.stderr.strip()
@@ -421,6 +517,10 @@ def _capture_context(socket_path: str) -> tuple[str, str, str, str, int, int]:
     if len(parts) != 6:
         raise InstallError("cannot capture the client context")
     client, session, window, pane, width, height = parts
+    if context is not None:
+        if (session, window, pane) != context[1:]:
+            raise InstallError("the picker caller's pane no longer exists")
+        client = context[0]
     if not width.isdigit() or not height.isdigit() or pane == "":
         raise InstallError("cannot capture the client context")
     return client, session, window, pane, int(width), int(height)
@@ -442,7 +542,10 @@ def _require_bindable_key(socket_path: str, key: str) -> None:
 
 
 def _bind_picker(socket_path: str, key: str) -> None:
-    command = open_shell_command(sys.executable, str(PICKER_ENTRY))
+    # run-shell expands tmux formats before the shell parses its command.
+    command = open_shell_command(sys.executable, str(PICKER_ENTRY)).replace("#", "##")
+    # Freeze the invoking client before the shell can be delayed by another job.
+    command += " #{q/s:client_tty} #{q/s:session_id} #{q/s:window_id} #{q/s:pane_id}"
     result = run_tmux(
         socket_path,
         ["bind-key", "-T", "prefix", key, "run-shell", command],
@@ -525,19 +628,23 @@ def _set_server_option(socket_path: str, name: str, value: str) -> None:
         raise InstallError(detail or f"cannot record {name}")
 
 
-def collect_hook_targets(socket_path: str) -> tuple[HookTarget, ...]:
+def collect_hook_targets(socket_path: str, hook_names: tuple[str, ...] = _HOOK_ORDER) -> tuple[HookTarget, ...]:
     """Read global hook tables and explicit local arrays.
 
     Inherited hooks are not copied into this list. An explicit empty local
     array is included. Linked windows and panes are visited once, by id.
     """
     targets: list[HookTarget] = []
-    for hook in _WINDOW_HOOKS:
+    window_hooks = tuple(hook for hook in _WINDOW_HOOKS if hook in hook_names)
+    pane_hooks = tuple(hook for hook in _PANE_HOOKS if hook in hook_names)
+    session_hooks = tuple(hook for hook in _SESSION_HOOKS if hook in hook_names)
+    for hook in window_hooks:
         targets.append(_global_target(socket_path, hook, ("show-options", "-gHw")))
-    for hook in _SESSION_HOOKS:
+    for hook in session_hooks:
         targets.append(_global_target(socket_path, hook, ("show-options", "-gH")))
-    for window_id in _listed_ids(socket_path, ["list-windows", "-a", "-F", "#{window_id}"], "@"):
-        for hook in _WINDOW_HOOKS:
+    windows = _listed_ids(socket_path, ["list-windows", "-a", "-F", "#{window_id}"], "@") if window_hooks else ()
+    for window_id in windows:
+        for hook in window_hooks:
             found = _read_hook_array(
                 socket_path,
                 ["show-options", "-Hw", "-t", window_id],
@@ -548,8 +655,9 @@ def collect_hook_targets(socket_path: str) -> tuple[HookTarget, ...]:
             )
             if found is not None:
                 targets.append(found)
-    for pane_id in _listed_ids(socket_path, ["list-panes", "-a", "-F", "#{pane_id}"], "%"):
-        for hook in _PANE_HOOKS:
+    panes = _listed_ids(socket_path, ["list-panes", "-a", "-F", "#{pane_id}"], "%") if pane_hooks else ()
+    for pane_id in panes:
+        for hook in pane_hooks:
             found = _read_hook_array(
                 socket_path,
                 ["show-options", "-Hp", "-t", pane_id],
@@ -560,8 +668,9 @@ def collect_hook_targets(socket_path: str) -> tuple[HookTarget, ...]:
             )
             if found is not None:
                 targets.append(found)
-    for session_id in _listed_ids(socket_path, ["list-sessions", "-F", "#{session_id}"], "$"):
-        for hook in _SESSION_HOOKS:
+    sessions = _listed_ids(socket_path, ["list-sessions", "-F", "#{session_id}"], "$") if session_hooks else ()
+    for session_id in sessions:
+        for hook in session_hooks:
             found = _read_hook_array(
                 socket_path,
                 ["show-options", "-H", "-t", session_id],
@@ -623,7 +732,7 @@ def merge_hook_targets(socket_path: str, targets: tuple[HookTarget, ...] | list[
     if commands:
         commands.pop()
         _tmux_ok(socket_path, commands, "cannot install hooks")
-    _sync_hook_ownership(socket_path, owned, planned)
+    _sync_hook_ownership(socket_path, owned, planned, {target.hook for target in targets})
 
 
 def _global_target(socket_path: str, hook: str, show_args: tuple[str, ...]) -> HookTarget:
@@ -777,14 +886,6 @@ def _unset_hook_command(scope: str, target: str, hook: str) -> str:
     raise InstallError(f"cannot unset {scope} hook {hook}")
 
 
-def _tmux_quote(value: str) -> str:
-    """Quote one argument for tmux's command parser, not for a shell."""
-    # Double quotes still expand $ and a leading ~. A raw newline also
-    # consumes following whitespace/comments, so encode it as an escape.
-    escaped = value.translate(str.maketrans({"\\": "\\\\", '"': '\\"', "$": "\\$", "~": "\\~", "\n": "\\n"}))
-    return '"' + escaped + '"'
-
-
 def _ownership_option(scope: str, target: str, hook: str) -> str:
     if hook not in _HOOK_ORDER:
         raise InstallError(f"unexpected hook {hook}")
@@ -848,10 +949,13 @@ def _sync_hook_ownership(
     socket_path: str,
     previous: dict[tuple[str, str, str], tuple[str, str]],
     planned: list[HookTarget],
+    hook_names: set[str],
 ) -> None:
-    live = {target.identity: target for target in collect_hook_targets(socket_path)}
+    live = {target.identity: target for target in collect_hook_targets(socket_path, tuple(hook_names))}
     planned_ids = {target.identity for target in planned}
     for identity, (_body, option) in previous.items():
+        if identity[2] not in hook_names:
+            continue
         current = live.get(identity)
         if current is None or (identity in planned_ids and current.plugin_body is None):
             _unset_server_option(socket_path, option)

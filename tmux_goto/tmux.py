@@ -7,11 +7,34 @@ run caller-supplied shell strings.
 from __future__ import annotations
 
 import shlex
+import signal
 import subprocess
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from tmux_goto.tree import RawPaneRecord
 
 TOTAL_FIELDS = 19
+_WORKER_SERVER: ContextVar[tuple[str, str] | None] = ContextVar("worker_server", default=None)
+_SERVER_ACCEPTED = "tmux-goto: worker server accepted"
+
+
+def _tmux_quote(value: str) -> str:
+    """Quote one argument for tmux's command parser, not for a shell."""
+    # Double quotes still expand $ and a leading ~. A raw newline also
+    # consumes following whitespace/comments, so encode it as an escape.
+    escaped = value.translate(str.maketrans({"\\": "\\\\", '"': '\\"', "$": "\\$", "~": "\\~", "\n": "\\n"}))
+    return '"' + escaped + '"'
+
+
+@contextmanager
+def guard_worker_server(socket_path: str, server_pid: str):
+    """Keep a delayed plugin job on the server that created it."""
+    token = _WORKER_SERVER.set((socket_path, server_pid))
+    try:
+        yield
+    finally:
+        _WORKER_SERVER.reset(token)
 
 
 def run_tmux(socket_path: str, args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -19,12 +42,28 @@ def run_tmux(socket_path: str, args: list[str]) -> subprocess.CompletedProcess[s
 
     This does not start a shell and does not accept a shell command string.
     """
-    return subprocess.run(
-        ["tmux", "-S", socket_path, *args],
+    guarded = _WORKER_SERVER.get()
+    command = args
+    if guarded is not None and guarded[0] == socket_path:
+        # Check identity and execute in the same queue, including mutations.
+        body = "display-message -p " + _tmux_quote(_SERVER_ACCEPTED) + " ; "
+        body += " ".join(";" if arg == ";" else _tmux_quote(arg) for arg in args)
+        command = [
+            "if-shell", "-F", "#{==:#{pid}," + guarded[1] + "}", body, "",
+        ]
+    result = subprocess.run(
+        ["tmux", "-S", socket_path, *command],
         capture_output=True,
         text=True,
         check=False,
     )
+    if guarded is not None and guarded[0] == socket_path:
+        marker, separator, output = result.stdout.partition("\n")
+        if separator and marker == _SERVER_ACCEPTED:
+            return subprocess.CompletedProcess(result.args, result.returncode, output, result.stderr)
+        if result.returncode == 0:
+            return subprocess.CompletedProcess(result.args, 1, "", "no server running: original worker server exited")
+    return result
 
 
 def list_panes_format(window_option: str, pane_option: str) -> str:
@@ -74,38 +113,12 @@ def _local_name_format(scope: str, option: str) -> str:
 
 def set_picker_border(socket_path: str, pane_id: str) -> None:
     """Set the picker pane border text on the given socket."""
-    subprocess.run(
-        [
-            "tmux",
-            "-S",
-            socket_path,
-            "set-option",
-            "-p",
-            "-t",
-            pane_id,
-            "pane-border-format",
-            "tmux Go to",
-        ],
-        check=False,
-    )
+    run_tmux(socket_path, ["set-option", "-p", "-t", pane_id, "pane-border-format", "tmux Go to"])
 
 
 def read_list_panes(socket_path: str, pane_format: str) -> str:
     """Return `list-panes -a` output for this picker's format."""
-    result = subprocess.run(
-        [
-            "tmux",
-            "-S",
-            socket_path,
-            "list-panes",
-            "-a",
-            "-F",
-            pane_format,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = run_tmux(socket_path, ["list-panes", "-a", "-F", pane_format])
     if result.returncode != 0:
         raise RuntimeError(
             f"tmux list-panes failed (code {result.returncode}): {result.stderr.strip()}"
@@ -207,21 +220,7 @@ def load_pane_records(
 
 def target_pane_id(socket_path: str, target: str) -> str:
     """Return the live pane id for target, or empty when tmux rejects it."""
-    result = subprocess.run(
-        [
-            "tmux",
-            "-S",
-            socket_path,
-            "display-message",
-            "-p",
-            "-t",
-            target,
-            "#{pane_id}",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = run_tmux(socket_path, ["display-message", "-p", "-t", target, "#{pane_id}"])
     if result.returncode != 0:
         return ""
     return result.stdout.strip()
@@ -233,18 +232,16 @@ SWITCH_FAILED_MESSAGE = "Could not move to the selected pane."
 
 def display_client_message(socket_path: str, client_tty: str, message: str) -> None:
     """Show one message on a client. The text is an argument, not a shell command."""
-    subprocess.run(
-        [
-            "tmux",
-            "-S",
-            socket_path,
-            "display-message",
-            "-c",
-            client_tty,
-            message,
-        ],
-        check=False,
-    )
+    run_tmux(socket_path, ["display-message", "-c", client_tty, message])
+
+
+def read_server_pid(socket_path: str) -> str:
+    """Pin the server identity when a direct caller has no matching TMUX value."""
+    result = run_tmux(socket_path, ["display-message", "-p", "#{pid}"])
+    pid = result.stdout.strip()
+    if result.returncode != 0 or not pid.isdigit():
+        raise RuntimeError(result.stderr.strip() or "cannot read the tmux server PID")
+    return pid
 
 
 def queue_picker_handoff(
@@ -252,81 +249,55 @@ def queue_picker_handoff(
     picker_pane_id: str,
     client_tty: str,
     target: str,
-    orig_pane_id: str,
-) -> None:
-    """Queue picker removal and ``switch-client -Z``.
+    expected_pane_id: str = "",
+    *,
+    server_pid: str | None = None,
+) -> int:
+    """Close the picker and move its client on the captured server.
 
-    The return identity is recorded before this function schedules the queue
-    and before the picker process can exit. The visit hook clears it. This
-    queue does not. A successful switch acks through the visit hook that runs
-    inside ``switch-client``. This script does not unset a bell: a mark that
-    lands after that hook must stay.
-
-    Closing the picker pane clears zoom before a background shell can read it,
-    so the zoom bit is sampled here. ``-Z`` keeps zoom when the pane close did
-    not clear it. Otherwise the script zooms the target again after the switch.
-    A failed switch does not ack any bell. A missing pane and a living pane
-    whose switch fails are reported separately.
+    Restore the terminal before calling this function. Ignore SIGHUP only
+    while closing: the picker and its tmux child must finish after their
+    pane disappears, including the missing-target exit status. Every child
+    is waited for and the previous signal handler is restored in finally.
     """
-    from tmux_goto.bell import arm_return_event
+    from tmux_goto.bell import CLOSE_REQUEST
+    from tmux_goto.install import ensure_picker_close_hook
 
-    # Arm before this function returns. The picker process then exits and
-    # tmux activates the original pane. An asynchronous arm inside the
-    # handoff script can lose that race and let the visit hook ack it.
-    arm_return_event(socket_path, client_tty, orig_pane_id, picker_pane_id)
-
-    def tmux_cmd(*args: str) -> str:
-        return shlex.join(["tmux", "-S", socket_path, *args])
-
-    probed = subprocess.run(
-        [
-            "tmux",
-            "-S",
-            socket_path,
-            "display-message",
-            "-p",
-            "-t",
-            target,
-            "#{window_zoomed_flag}",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    was_zoomed = probed.returncode == 0 and probed.stdout.strip() == "1"
-    kill_cmd = tmux_cmd("kill-pane", "-t", picker_pane_id)
-    switch_cmd = tmux_cmd(
-        "switch-client",
-        "-Z",
-        "-c",
-        client_tty,
-        "-t",
-        target,
-    )
-    # run-shell expands formats before the shell starts. ## keeps this format
-    # for the tmux that runs after the pane close.
-    # A killed pane id prints an empty line and still exits 0. A target such
-    # as "$0:@0.%1" is worse: after that pane is gone it resolves to whatever
-    # pane is now current and prints that id. Only the named pane counts.
-    named_pane = target.rsplit(".", 1)[-1]
-    if not (named_pane.startswith("%") and named_pane[1:].isdigit()):
-        named_pane = ""
-    named = shlex.quote(named_pane)
-    still_there = tmux_cmd("display-message", "-p", "-t", target, "##{pane_id}")
-    missing = tmux_cmd("display-message", "-c", client_tty, MISSING_TARGET_MESSAGE)
-    failed = tmux_cmd("display-message", "-c", client_tty, SWITCH_FAILED_MESSAGE)
-    report = (
-        f'if pane_id="$({still_there} 2>/dev/null)" && [ -n "$pane_id" ] '
-        f'&& {{ [ -z {named} ] || [ "$pane_id" = {named} ]; }}; '
-        f"then {failed} || true; else {missing} || true; fi"
-    )
-    handoff = f"if {switch_cmd}; then :; else {report}; fi"
-    current = tmux_cmd("display-message", "-p", "-t", target, "##{window_zoomed_flag}")
-    restore_zoom = tmux_cmd("resize-pane", "-Z", "-t", target)
-    commands = [f"{kill_cmd} 2>/dev/null", handoff]
-    if was_zoomed:
-        commands.append(f'if [ "$({current})" != 1 ]; then {restore_zoom}; fi')
-    subprocess.run(
-        ["tmux", "-S", socket_path, "run-shell", "-b", "; ".join(commands)],
-        check=False,
-    )
+    if server_pid is None:
+        server_pid = read_server_pid(socket_path)
+    previous_hup = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        with guard_worker_server(socket_path, server_pid):
+            ensure_picker_close_hook(socket_path)
+            live_pane = target_pane_id(socket_path, target)
+            wanted = expected_pane_id or target.rsplit(".", 1)[-1]
+            if not (wanted.startswith("%") and wanted[1:].isdigit()):
+                wanted = ""
+            valid = bool(live_pane) and (not wanted or live_pane == wanted)
+            if not valid:
+                display_client_message(socket_path, client_tty, MISSING_TARGET_MESSAGE)
+            zoom = run_tmux(socket_path, ["display-message", "-p", "-t", target, "#{window_zoomed_flag}"])
+            was_zoomed = zoom.returncode == 0 and zoom.stdout.strip() == "1"
+            if picker_pane_id:
+                # The static after-set-hook executor uses the request's -t
+                # snapshot, so a vanished picker cannot resolve to a fallback.
+                closed = run_tmux(socket_path, ["set-hook", "-R", "-t", picker_pane_id, CLOSE_REQUEST])
+                if closed.returncode != 0:
+                    return 1
+            if not valid:
+                return 1
+            switched = run_tmux(socket_path, ["switch-client", "-Z", "-c", client_tty, "-t", target])
+            if switched.returncode != 0:
+                live_pane = target_pane_id(socket_path, target)
+                message = SWITCH_FAILED_MESSAGE if live_pane and (not wanted or live_pane == wanted) else MISSING_TARGET_MESSAGE
+                display_client_message(socket_path, client_tty, message)
+                return 0
+            if was_zoomed:
+                run_tmux(socket_path, [
+                    "if-shell", "-F", "-t", target,
+                    "#{&&:#{==:#{pane_id}," + live_pane + "},#{pane_active},#{>:#{window_active_clients},0},#{!=:#{window_zoomed_flag},1}}",
+                    "resize-pane -Z -t " + _tmux_quote(target),
+                ])
+            return 0
+    finally:
+        signal.signal(signal.SIGHUP, previous_hup)

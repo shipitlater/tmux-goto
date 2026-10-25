@@ -6,13 +6,7 @@ import argparse
 import sys
 
 from tmux_goto.config import ConfigError
-from tmux_goto.install import (
-    InstallError,
-    finish_install,
-    install_plugin,
-    open_picker,
-    uninstall_plugin,
-)
+from tmux_goto.install import InstallError, run_lifecycle
 from tmux_goto.ui.app import PickerApp
 from tmux_goto.sound import SoundError, play_sound
 
@@ -37,18 +31,18 @@ def _run_internal(args: list[str]) -> int:
     command = args[0]
     if command == "sound":
         return _run_sound(args[1:])
-    if len(args) != 1:
-        print(f"tmux-goto: {command} does not take arguments", file=sys.stderr)
+    context = None
+    if command == "open" and len(args) == 5:
+        context = tuple(args[1:])
+    elif len(args) != 1:
+        detail = (
+            "open takes either no arguments or client, session, window, and pane"
+            if command == "open" else f"{command} does not take arguments"
+        )
+        print(f"tmux-goto: {detail}", file=sys.stderr)
         return 2
     try:
-        if command == "install":
-            install_plugin()
-        elif command == "finish-install":
-            finish_install()
-        elif command == "uninstall":
-            uninstall_plugin()
-        else:
-            open_picker()
+        run_lifecycle(command, context)
     except (ConfigError, InstallError) as exc:
         print(f"tmux-goto: {exc}", file=sys.stderr)
         # finish-install is a background run-shell. A non-zero status opens

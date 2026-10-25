@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tmux_goto.bell import read_pending_bells, state_hooks
+from tmux_goto.bell import read_pending_bells
 from tmux_goto.text import string_width
 
 
@@ -199,8 +199,12 @@ class IsolatedTmuxPickerTest(unittest.TestCase):
         self.tmux("set-option", "-g", "pane-border-status", "top")
         self.tmux("set-option", "-g", "pane-border-format", border_format)
         self.tmux("set-option", "-g", "monitor-bell", "off")
-        for name, body in state_hooks():
-            self.tmux("set-hook", "-g", name, body)
+        self.tmux("set-option", "-g", "@goto-bell-sound", "off")
+        env = self.env.copy()
+        pid = self.tmux("display-message", "-p", "#{pid}").stdout.strip()
+        env["TMUX"] = f"{self.sock},{pid},0"
+        installed = subprocess.run([str(ROOT / "goto.tmux")], capture_output=True, text=True, env=env)
+        self.assertEqual((installed.returncode, installed.stderr), (0, ""))
         shell = self.tmux(
             "new-window",
             "-d",
