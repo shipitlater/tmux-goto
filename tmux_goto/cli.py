@@ -1,19 +1,63 @@
-"""Picker arguments, top-level errors, and process exit codes."""
+"""Picker arguments, install commands, top-level errors, and exit codes."""
 
 from __future__ import annotations
 
 import argparse
 import sys
 
+from tmux_goto.config import ConfigError
+from tmux_goto.install import (
+    InstallError,
+    finish_install,
+    install_plugin,
+    open_picker,
+    uninstall_plugin,
+)
 from tmux_goto.ui.app import PickerApp
+
+_INTERNAL = {"install", "open", "uninstall", "finish-install"}
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Parse the five picker arguments and return the process exit code.
+    """Run the picker, or an internal install, open, or uninstall command.
 
-    Missing arguments exit 2. A vanished move target and other runtime
-    failures exit 1. Cancel, EOF, signals, and a completed move exit 0.
+    The picker still takes ``--socket``, ``--client``, ``--session``,
+    ``--window``, and ``--pane``. Missing picker arguments exit 2. A vanished
+    move target and other runtime failures exit 1. Cancel, EOF, signals, and
+    a completed move exit 0.
     """
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] in _INTERNAL:
+        return _run_internal(args)
+    return _run_picker(args)
+
+
+def _run_internal(args: list[str]) -> int:
+    command = args[0]
+    if len(args) != 1:
+        print(f"tmux-goto: {command} does not take arguments", file=sys.stderr)
+        return 2
+    try:
+        if command == "install":
+            install_plugin()
+        elif command == "finish-install":
+            finish_install()
+        elif command == "uninstall":
+            uninstall_plugin()
+        else:
+            open_picker()
+    except (ConfigError, InstallError) as exc:
+        print(f"tmux-goto: {exc}", file=sys.stderr)
+        # finish-install is a background run-shell. A non-zero status opens
+        # view mode, so that command reports on stderr and exits 0. install
+        # stays non-zero; goto.tmux turns that into 0 for TPM and run-shell.
+        if command == "finish-install":
+            return 0
+        return 1
+    return 0
+
+
+def _run_picker(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="tmux Goto tree picker")
     parser.add_argument("--socket", required=True, help="tmux socket path")
     parser.add_argument("--client", required=True, help="client tty")

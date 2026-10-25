@@ -69,7 +69,11 @@ class PickerApp:
         return self.event_loop()
 
     def fetch_data(self) -> None:
-        """Read pane metadata and place the cursor on the original pane."""
+        """Read pane metadata once and place the cursor on the original pane.
+
+        Local name options are fixed by this load. Later option edits apply to
+        the next picker, not to this one.
+        """
         if self.picker_pane_id:
             set_picker_border(self.socket_path, self.picker_pane_id)
         self.load_records(

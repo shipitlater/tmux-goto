@@ -4,5 +4,63 @@ Interactive navigation and picker for tmux sessions, windows, and panes.
 
 ## Requirements
 
-- tmux >= 3.8
-- Python >= 3.10 (Standard Library only)
+- tmux 3.8 or newer, with modal panes, `pane-bell`, and option iteration on the running server
+- Python 3.10 or newer, standard library only
+- a POSIX shell for the TPM entry point
+
+## Install with TPM
+
+TPM runs the executable `goto.tmux` in the plugin directory. The plugin path must not contain spaces, tabs, or newlines. TPM lists and executes `*.tmux` files without quoting them, and this plugin does not patch TPM or add a symlink to hide a path that TPM cannot run.
+
+That limit applies to the full directory path after `~` is expanded. A home directory that itself contains a space is outside what TPM can install.
+
+```tmux
+set-environment -g TMUX_PLUGIN_MANAGER_PATH "~/.tmux/plugins/"
+set -g @plugin 'OWNER/tmux-goto'
+set -g @goto-key 'Tab'
+run '~/.tmux/plugins/tpm/tpm'
+```
+
+`@goto-key` is applied when TPM installs or reloads the plugin. Reload after changing it. An empty `@goto-key` removes the binding only when this plugin still owns it.
+
+Deleting the plugin line or the plugin directory does not remove the binding from a running server. From inside that server, run `goto.tmux uninstall`, or restart the server.
+
+## Direct execution
+
+Running `goto.tmux`, `goto.tmux uninstall`, or `tmux-goto.py` directly supports an install path that contains spaces or quotes. A socket path may contain commas, spaces, and quotes. Those paths are separate from the TPM limit above.
+
+```sh
+python3 -B /path/to/tmux-goto.py \
+  --socket "$socket" \
+  --client "$tty" \
+  --session "$session" \
+  --window "$window" \
+  --pane "$pane"
+```
+
+## Options
+
+Set user options with `set -g`. The plugin stores the binding it owns with `set -s`, not in the user options.
+
+| Option | Default | Explicit empty value | When it applies |
+| --- | --- | --- | --- |
+| `@goto-key` | `Tab` | do not bind a key | install and reload |
+| `@goto-bell-sound` | `on` | invalid; playback fails | when playback is requested |
+| `@goto-bell-sound-file` | bundled `sounds/bell.wav` | bundled `sounds/bell.wav` | when playback is requested |
+| `@goto-window-name-option` | `@window_name` | no custom window name | when the picker starts |
+| `@goto-pane-name-option` | `@pane_name` | no custom pane name | when the picker starts |
+
+`@goto-bell-sound` is `on` or `off`. `@goto-bell-sound-file` is an absolute path or a `~/` path for the current user. `~user`, relative paths, and environment variables are not expanded. A file name may contain spaces or quotes; it is one path, not a shell command.
+
+A name option is one user-option name matching `@[A-Za-z0-9_][A-Za-z0-9_-]*`, or empty to turn that custom name off. The picker reads only the local window or pane value. A local value that is only spaces still counts as set. The original window name, and the pane process, title, and path, stay searchable when the custom name is off.
+
+An invalid key or name option stops install before a new binding is added. Running `goto.tmux` directly prints that error on stderr and exits 0. TPM does not show it on the client status line while loading the plugin. An invalid audio option does not block the picker.
+
+## Tests
+
+From this directory:
+
+```sh
+python3 -m unittest discover -s tests
+sh -n goto.tmux
+```

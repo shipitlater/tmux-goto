@@ -673,10 +673,27 @@ class CliExitTest(unittest.TestCase):
         stderr = io.StringIO()
         with redirect_stderr(stderr):
             self.assertEqual(main([]), 2)
-            self.assertEqual(main(["install"]), 2)
             self.assertEqual(main(["sound"]), 2)
-            self.assertEqual(main(["uninstall"]), 2)
+            self.assertEqual(main(["install", "extra"]), 2)
+            self.assertEqual(main(["uninstall", "extra"]), 2)
         self.assertIn("--socket", stderr.getvalue())
+        self.assertIn("does not take arguments", stderr.getvalue())
+
+        saved = {key: os.environ.get(key) for key in ("TMUX", "TMUX_PANE")}
+        os.environ.pop("TMUX", None)
+        os.environ.pop("TMUX_PANE", None)
+        try:
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                self.assertEqual(main(["install"]), 1)
+                self.assertEqual(main(["uninstall"]), 1)
+            self.assertIn("TMUX is not set", stderr.getvalue())
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
         with patch("tmux_goto.cli.PickerApp.run", side_effect=RuntimeError("list-panes failed")):
             stderr = io.StringIO()

@@ -11,30 +11,65 @@ import subprocess
 
 from tmux_goto.tree import RawPaneRecord
 
-# Hardcoded until name options are configurable. O/w and O/p read only the
-# local window and pane tables, so global and parent-scope values are not used.
-LIST_PANES_FORMAT = (
-    "#{q/s:session_id} "
-    "#{q/s:session_name} "
-    "#{q/s:session_windows} "
-    "#{q/s:window_id} "
-    "#{q/s:window_index} "
-    "''#{q/s:window_name} "
-    "#{q/s:window_active} "
-    "#{q/s:pane_id} "
-    "#{q/s:pane_index} "
-    "''#{q/s:pane_title} "
-    "''#{q/s:pane_current_command} "
-    "''#{q/s:pane_current_path} "
-    "#{q/s:pane_active} "
-    "#{q/s:pane_modal_flag} "
-    "''#{q/s:window_modal_pane} "
-    "''#{O/w:#{?#{==:#{option_name},@window_name},#{q/s:option_value},}} "
-    "''#{O/p:#{?#{==:#{option_name},@pane_name},#{q/s:option_value},}} "
-    "#{q/s:pane_zoomed_flag} "
-    "#{q/s:pane_synchronized}"
-)
 TOTAL_FIELDS = 19
+
+
+def run_tmux(socket_path: str, args: list[str]) -> subprocess.CompletedProcess[str]:
+    """Run one tmux argv command with ``-S socket_path``.
+
+    This does not start a shell and does not accept a shell command string.
+    """
+    return subprocess.run(
+        ["tmux", "-S", socket_path, *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def list_panes_format(window_option: str, pane_option: str) -> str:
+    """Build the list-panes format for the name options fixed at picker start.
+
+    ``O/w`` and ``O/p`` read only the local window and pane tables. Option
+    values are inserted as literal text, not through ``E:``. An empty option
+    leaves the custom-name field empty so that name is not searchable.
+    """
+    return (
+        "#{q/s:session_id} "
+        "#{q/s:session_name} "
+        "#{q/s:session_windows} "
+        "#{q/s:window_id} "
+        "#{q/s:window_index} "
+        "''#{q/s:window_name} "
+        "#{q/s:window_active} "
+        "#{q/s:pane_id} "
+        "#{q/s:pane_index} "
+        "''#{q/s:pane_title} "
+        "''#{q/s:pane_current_command} "
+        "''#{q/s:pane_current_path} "
+        "#{q/s:pane_active} "
+        "#{q/s:pane_modal_flag} "
+        "''#{q/s:window_modal_pane} "
+        f"{_local_name_format('w', window_option)} "
+        f"{_local_name_format('p', pane_option)} "
+        "#{q/s:pane_zoomed_flag} "
+        "#{q/s:pane_synchronized}"
+    )
+
+
+def _local_name_format(scope: str, option: str) -> str:
+    from tmux_goto.config import name_token
+
+    if option == "":
+        return "''"
+    token = name_token("name option", option)
+    return (
+        "''#{O/"
+        + scope
+        + ":#{?#{==:#{option_name},"
+        + token
+        + "},#{q/s:option_value},}}"
+    )
 
 
 def set_picker_border(socket_path: str, pane_id: str) -> None:
@@ -55,7 +90,7 @@ def set_picker_border(socket_path: str, pane_id: str) -> None:
     )
 
 
-def read_list_panes(socket_path: str) -> str:
+def read_list_panes(socket_path: str, pane_format: str) -> str:
     """Return `list-panes -a` output for this picker's format."""
     result = subprocess.run(
         [
@@ -65,7 +100,7 @@ def read_list_panes(socket_path: str) -> str:
             "list-panes",
             "-a",
             "-F",
-            LIST_PANES_FORMAT,
+            pane_format,
         ],
         capture_output=True,
         text=True,
@@ -153,9 +188,17 @@ def load_pane_records(
     orig_window_id: str,
     orig_pane_id: str,
 ) -> list[RawPaneRecord]:
-    """Read pane metadata and local @window_name / @pane_name values."""
+    """Read pane metadata and the local names configured for this picker start.
+
+    Name options are read once here. The picker does not read them again while
+    it is open.
+    """
+    from tmux_goto.config import load_name_settings
+
+    names = load_name_settings(socket_path)
+    pane_format = list_panes_format(names.window_option, names.pane_option)
     return parse_raw_records(
-        read_list_panes(socket_path),
+        read_list_panes(socket_path, pane_format),
         picker_pane_id,
         orig_window_id,
         orig_pane_id,
