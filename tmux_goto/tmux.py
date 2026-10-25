@@ -227,6 +227,10 @@ def target_pane_id(socket_path: str, target: str) -> str:
     return result.stdout.strip()
 
 
+MISSING_TARGET_MESSAGE = "The move target no longer exists."
+SWITCH_FAILED_MESSAGE = "Could not move to the selected pane."
+
+
 def display_client_message(socket_path: str, client_tty: str, message: str) -> None:
     """Show one message on a client. The text is an argument, not a shell command."""
     subprocess.run(
@@ -248,13 +252,28 @@ def queue_picker_handoff(
     picker_pane_id: str,
     client_tty: str,
     target: str,
+    orig_pane_id: str,
 ) -> None:
-    """Queue picker removal and ``switch-client -Z`` as one handoff.
+    """Queue picker removal and ``switch-client -Z``.
+
+    The return identity is recorded before this function schedules the queue
+    and before the picker process can exit. The visit hook clears it. This
+    queue does not. A successful switch acks through the visit hook that runs
+    inside ``switch-client``. This script does not unset a bell: a mark that
+    lands after that hook must stay.
 
     Closing the picker pane clears zoom before a background shell can read it,
     so the zoom bit is sampled here. ``-Z`` keeps zoom when the pane close did
     not clear it. Otherwise the script zooms the target again after the switch.
+    A failed switch does not ack any bell. A missing pane and a living pane
+    whose switch fails are reported separately.
     """
+    from tmux_goto.bell import arm_return_event
+
+    # Arm before this function returns. The picker process then exits and
+    # tmux activates the original pane. An asynchronous arm inside the
+    # handoff script can lose that race and let the visit hook ack it.
+    arm_return_event(socket_path, client_tty, orig_pane_id, picker_pane_id)
 
     def tmux_cmd(*args: str) -> str:
         return shlex.join(["tmux", "-S", socket_path, *args])
@@ -286,9 +305,25 @@ def queue_picker_handoff(
     )
     # run-shell expands formats before the shell starts. ## keeps this format
     # for the tmux that runs after the pane close.
+    # A killed pane id prints an empty line and still exits 0. A target such
+    # as "$0:@0.%1" is worse: after that pane is gone it resolves to whatever
+    # pane is now current and prints that id. Only the named pane counts.
+    named_pane = target.rsplit(".", 1)[-1]
+    if not (named_pane.startswith("%") and named_pane[1:].isdigit()):
+        named_pane = ""
+    named = shlex.quote(named_pane)
+    still_there = tmux_cmd("display-message", "-p", "-t", target, "##{pane_id}")
+    missing = tmux_cmd("display-message", "-c", client_tty, MISSING_TARGET_MESSAGE)
+    failed = tmux_cmd("display-message", "-c", client_tty, SWITCH_FAILED_MESSAGE)
+    report = (
+        f'if pane_id="$({still_there} 2>/dev/null)" && [ -n "$pane_id" ] '
+        f'&& {{ [ -z {named} ] || [ "$pane_id" = {named} ]; }}; '
+        f"then {failed} || true; else {missing} || true; fi"
+    )
+    handoff = f"if {switch_cmd}; then :; else {report}; fi"
     current = tmux_cmd("display-message", "-p", "-t", target, "##{window_zoomed_flag}")
     restore_zoom = tmux_cmd("resize-pane", "-Z", "-t", target)
-    commands = [f"{kill_cmd} 2>/dev/null", switch_cmd]
+    commands = [f"{kill_cmd} 2>/dev/null", handoff]
     if was_zoomed:
         commands.append(f'if [ "$({current})" != 1 ]; then {restore_zoom}; fi')
     subprocess.run(

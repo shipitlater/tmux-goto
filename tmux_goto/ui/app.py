@@ -9,7 +9,9 @@ from __future__ import annotations
 import os
 import select
 
+from tmux_goto.bell import arm_return_event
 from tmux_goto.tmux import (
+    MISSING_TARGET_MESSAGE,
     display_client_message,
     load_pane_records,
     queue_picker_handoff,
@@ -31,7 +33,6 @@ from tmux_goto.ui.terminal import Terminal
 
 
 _POLL_SECONDS = 0.05
-MISSING_TARGET_MESSAGE = "The move target no longer exists."
 
 
 class PickerApp:
@@ -342,6 +343,14 @@ class PickerApp:
         # representative pane recorded on the node.
         live_pane = target_pane_id(self.socket_path, node.target)
         if not live_pane or (node.target_pane_id and live_pane != node.target_pane_id):
+            # The picker process is about to exit. Arm the return before that
+            # activation, or the visit hook would ack the pane we failed to leave.
+            arm_return_event(
+                self.socket_path,
+                self.client_tty,
+                self.orig_pane_id,
+                self.picker_pane_id,
+            )
             display_client_message(self.socket_path, self.client_tty, MISSING_TARGET_MESSAGE)
             return 1
         queue_picker_handoff(
@@ -349,6 +358,7 @@ class PickerApp:
             self.picker_pane_id,
             self.client_tty,
             node.target,
+            self.orig_pane_id,
         )
         return 0
 
