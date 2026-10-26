@@ -94,7 +94,11 @@ def load_fixture():
     expected = json.loads((FIXTURES / "expected.json").read_text(encoding="utf-8"))
     caller = expected["caller"]
     records = parse_raw_records(
-        raw, expected["picker_pane_id"], caller["window_id"], caller["pane_id"]
+        raw,
+        expected["picker_pane_id"],
+        caller["session_id"],
+        caller["window_id"],
+        caller["pane_id"],
     )
     return expected, records
 
@@ -1154,7 +1158,7 @@ fixtures = root / "tests" / "fixtures"
 raw = (fixtures / "list-panes.txt").read_text(encoding="utf-8")
 expected = json.loads((fixtures / "expected.json").read_text(encoding="utf-8"))
 caller = expected["caller"]
-records = parse_raw_records(raw, expected["picker_pane_id"], caller["window_id"], caller["pane_id"])
+records = parse_raw_records(raw, expected["picker_pane_id"], caller["session_id"], caller["window_id"], caller["pane_id"])
 app = PickerApp("unused", "unused", caller["session_id"], caller["window_id"], caller["pane_id"])
 app.load_records(records)
 before = termios.tcgetattr(0)

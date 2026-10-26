@@ -97,6 +97,7 @@ class PickerApp:
             load_pane_records(
                 self.socket_path,
                 self.picker_pane_id,
+                self.orig_session_id,
                 self.orig_window_id,
                 self.orig_pane_id,
             )

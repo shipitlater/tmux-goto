@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import shlex
 import subprocess
 import sys
 import unittest
@@ -95,6 +96,7 @@ class PickerBaselineTest(unittest.TestCase):
         cls.records = PICKER.parse_raw_records(
             cls.raw,
             cls.expected["picker_pane_id"],
+            caller["session_id"],
             caller["window_id"],
             caller["pane_id"],
         )
@@ -149,6 +151,36 @@ class PickerBaselineTest(unittest.TestCase):
             ["%1"],
         )
         self.assertEqual([dataclasses.asdict(record) for record in self.records], self.expected["records"])
+
+    def test_linked_caller_window_keeps_the_other_sessions_active_window(self):
+        def row(session, windows, window, windex, wactive, pane, pindex, pactive):
+            fields = [
+                session, "name", str(windows), window, str(windex), "win", str(wactive),
+                pane, str(pindex), "title", "sleep", "/tmp", str(pactive),
+                "0", "", "", "", "0", "0",
+            ]
+            return " ".join(shlex.quote(field) for field in fields)
+
+        stdout = "\n".join([
+            row("$1", 2, "@1", 1, 0, "%1", 0, 0),
+            row("$1", 2, "@1", 1, 0, "%3", 1, 1),
+            row("$1", 2, "@8", 2, 1, "%8", 0, 1),
+            row("$2", 2, "@1", 0, 0, "%1", 0, 0),
+            row("$2", 2, "@1", 0, 0, "%3", 1, 1),
+            row("$2", 2, "@2", 1, 1, "%2", 0, 1),
+        ]) + "\n"
+        records = PICKER.parse_raw_records(stdout, "", "$1", "@1", "%1")
+        nodes = PICKER.build_tree_nodes(records, "$1", "@1", "%1")
+        by_key = {node.key: node for node in nodes}
+
+        self.assertEqual(by_key[("session", "$1")].target, "$1:@1.%1")
+        self.assertTrue(by_key[("window", "$1", "@1")].is_active_window)
+        self.assertEqual(by_key[("window", "$2", "@1")].target, "$2:@1.%1")
+        self.assertTrue(by_key[("pane", "$2", "@1", "%1")].is_active_pane)
+        self.assertFalse(by_key[("pane", "$2", "@1", "%3")].is_active_pane)
+        self.assertEqual(by_key[("session", "$2")].target, "$2:@2.%2")
+        self.assertFalse(by_key[("window", "$2", "@1")].is_active_window)
+        self.assertTrue(by_key[("window", "$2", "@2")].is_active_window)
 
     def test_tree_sort_targets_names_and_flags(self):
         self.assertEqual(self.records[0].pane_id, "%7")

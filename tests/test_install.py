@@ -667,7 +667,7 @@ class InstallServerTest(ServerCase):
         names = load_name_settings(self.sock)
         self.assertEqual(names.window_option, "@alt_window")
         self.assertEqual(names.pane_option, "@alt_pane")
-        records = load_pane_records(self.sock, "", "", "")
+        records = load_pane_records(self.sock, "", "", "", "")
         by_window = {}
         for record in records:
             by_window.setdefault(record.window_id, []).append(record)
@@ -696,7 +696,7 @@ class InstallServerTest(ServerCase):
 
         self.tmux("set-option", "-g", "@goto-window-name-option", "")
         self.tmux("set-option", "-g", "@goto-pane-name-option", "")
-        disabled = load_pane_records(self.sock, "", "", "")
+        disabled = load_pane_records(self.sock, "", "", "", "")
         self.assertTrue(all(record.window_custom_name == "" for record in disabled))
         self.assertTrue(all(record.pane_custom_name == "" for record in disabled))
         disabled_nodes = build_tree_nodes(disabled, "", "", "")

@@ -158,7 +158,7 @@ class IsolatedMetadataTest(unittest.TestCase):
             "GLOBAL_PANE_PARENT",
         )
 
-        records = load_pane_records(self.sock, "", "", "")
+        records = load_pane_records(self.sock, "", "", "", "")
         listed_sessions = set(self.tmux("list-sessions", "-F", "#{session_name}").stdout.split())
         self.assertEqual(listed_sessions, {"alpha", "zeta"})
         self.assertEqual({record.session_name for record in records}, listed_sessions)

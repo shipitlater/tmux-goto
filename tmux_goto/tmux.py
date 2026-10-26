@@ -127,7 +127,11 @@ def read_list_panes(socket_path: str, pane_format: str) -> str:
 
 
 def parse_raw_records(
-    stdout: str, picker_pane_id: str, orig_window_id: str, orig_pane_id: str
+    stdout: str,
+    picker_pane_id: str,
+    orig_session_id: str,
+    orig_window_id: str,
+    orig_pane_id: str,
 ) -> list[RawPaneRecord]:
     """Parse list-panes output into raw pane records."""
     tokens = shlex.split(stdout, comments=False, posix=True)
@@ -163,10 +167,12 @@ def parse_raw_records(
         if picker_pane_id and pane_id == picker_pane_id:
             continue
 
-        # In the calling window, treat the original pane as the active pane.
+        # The original pane stays the active pane of this window everywhere it
+        # is linked. Only the calling session treats that window as active.
         if orig_window_id and window_id == orig_window_id:
             pane_active = 1 if pane_id == orig_pane_id else 0
-            window_active = 1
+            if session_id == orig_session_id:
+                window_active = 1
 
         records.append(
             RawPaneRecord(
@@ -198,6 +204,7 @@ def parse_raw_records(
 def load_pane_records(
     socket_path: str,
     picker_pane_id: str,
+    orig_session_id: str,
     orig_window_id: str,
     orig_pane_id: str,
 ) -> list[RawPaneRecord]:
@@ -213,6 +220,7 @@ def load_pane_records(
     return parse_raw_records(
         read_list_panes(socket_path, pane_format),
         picker_pane_id,
+        orig_session_id,
         orig_window_id,
         orig_pane_id,
     )
