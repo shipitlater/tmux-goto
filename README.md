@@ -21,15 +21,34 @@ set -g @goto-key 'Tab'
 run '~/.tmux/plugins/tpm/tpm'
 ```
 
-`@goto-key` is applied when TPM installs or reloads the plugin. Reload after changing it. An empty `@goto-key` removes the binding only when this plugin still owns it.
+`@goto-key` is applied when TPM installs or reloads the plugin. Reload after changing it. An empty value skips binding a key. Previous keys are left in place when the setting changes. The plugin does not save or restore previous bindings.
 
 Creating, replacing, or unsetting a local hook array is also picked up at install and reload. Run `goto.tmux` again after that change. A new session, window, or pane that only inherits existing hooks does not need a reload. Events from before the reload are not replayed.
 
-Deleting the plugin line or the plugin directory does not remove the binding from a running server. From inside that server, run `goto.tmux uninstall`, or restart the server.
+TPM removes plugin files. Bindings, hooks, and options already registered in a running server may remain; managing those remnants is the user's responsibility. The optional hook controls below are not a prerequisite for deleting the plugin.
+
+## Hook controls in the picker
+
+Press `m` in normal mode to open the picker’s Goto Hooks menu. It applies to the current server, including every session and pane, rather than only the selected row.
+
+- `Install Goto Hooks` (`i`): register or refresh the Goto hooks.
+- `Remove Goto Hooks` (`r`): remove the reserved Goto hook entries and their runtime enable flags. Other hook entries, user settings, and the picker binding stay in place.
+- Up/Down or `j`/`k` selects an action, Enter runs it, and Esc or `q` returns to the picker. The menu displays the result or an error without leaving raw mode.
+
+Removal is a one-time operation, not a persistent disabled state. Reloading the plugin registers hooks again; a later picker handoff may prepare its internal close hooks. There is no deletion watcher, ownership history, or cancellation of other running jobs. Restarting the tmux server clears its in-memory registrations.
+
+The menu and plugin bootstrap use the independent `goto-hooks.py` script. It also runs directly from any working directory:
+
+```sh
+python3 -B /path/to/goto-hooks.py install --socket "$socket" --server-pid "$server_pid"
+python3 -B /path/to/goto-hooks.py remove --socket "$socket" --server-pid "$server_pid"
+```
+
+The script verifies the supplied server identity and changes only the reserved Goto hook names. Repeated operations use the same named entries. The script does not bind or unbind keys, delete plugin files, or act as a TPM removal callback.
 
 ## Direct execution
 
-Running `goto.tmux`, `goto.tmux uninstall`, or `tmux-goto.py` directly supports an install path that contains spaces or quotes. A socket path may contain commas, spaces, and quotes. Those paths are separate from the TPM limit above.
+Running `goto.tmux`, `goto-hooks.py`, or `tmux-goto.py` directly supports an install path that contains spaces or quotes. A socket path may contain commas, spaces, and quotes. Those paths are separate from the TPM limit above.
 
 ```sh
 python3 -B /path/to/tmux-goto.py \
@@ -42,7 +61,7 @@ python3 -B /path/to/tmux-goto.py \
 
 ## Options
 
-Set user options with `set -g`. The plugin stores the binding it owns with `set -s`, not in the user options.
+Set user options with `set -g`. Runtime bell state and handler enable flags use server options (`set -s`); binding and hook ownership records are not stored.
 
 | Option | Default | Explicit empty value | When it applies |
 | --- | --- | --- | --- |

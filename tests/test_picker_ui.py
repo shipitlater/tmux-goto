@@ -84,6 +84,7 @@ def view(nodes, **overrides):
         "scroll_offset": 0,
         "is_search_mode": False,
         "search_query": "",
+        "menu_open": False,
     }
     state.update(overrides)
     return SimpleNamespace(**state)
@@ -1233,7 +1234,7 @@ class CliExitTest(unittest.TestCase):
             stderr = io.StringIO()
             with redirect_stderr(stderr):
                 self.assertEqual(main(["install"]), 1)
-                self.assertEqual(main(["uninstall"]), 1)
+                self.assertEqual(main(["uninstall"]), 2)
             self.assertIn("TMUX is not set", stderr.getvalue())
         finally:
             for key, value in saved.items():

@@ -20,8 +20,8 @@ CLOSE_REQUEST = "tmux-goto-picker-close"
 CLOSE_HOOK_NAME = "after-set-hook[tmux-goto]"
 BEGIN_HOOK_NAME = "@goto-runtime-close-begin"
 END_HOOK_NAME = "@goto-runtime-close-end"
-BEGIN_OWNER_OPTION = BEGIN_HOOK_NAME + "-command"
-END_OWNER_OPTION = END_HOOK_NAME + "-command"
+VISITS_OPTION = "@goto-runtime-visits"
+CLOSE_OPTION = "@goto-runtime-close"
 CLOSING_OPTION = "@goto-runtime-closing"
 
 MARK_HOOK_NAME = "pane-bell[tmux-goto]"
@@ -41,7 +41,8 @@ _WINDOW_VISIT_HOOK = "session-window-changed[tmux-goto]"
 
 _BELL_NAME = re.compile("^" + re.escape(BELL_PREFIX) + r"(%\d+)$")
 
-_VISITS_INSTALLED = "#{O/v:#{?#{==:#{option_name},@goto-runtime-hook-g-window-pane-changed},1,}}"
+_VISITS_INSTALLED = "#{O/v:#{?#{==:#{option_name}," + VISITS_OPTION + "},1,}}"
+_CLOSE_INSTALLED = "#{O/v:#{?#{==:#{option_name}," + CLOSE_OPTION + "},1,}}"
 _CLOSING_PANE = "#{O/v:#{?#{==:#{option_name}," + CLOSING_OPTION + "},#{option_value},}}"
 _NOT_CLOSING = "#{==:" + _CLOSING_PANE + ",}"
 # session_attached rejects a detached session whose window is also linked
@@ -241,7 +242,7 @@ def picker_close_hook_body() -> str:
     begin = "set-hook -E -t " + picker_pane_id + " " + BEGIN_HOOK_NAME
     end = "set-hook -E " + END_HOOK_NAME
     close = begin + " ; " + remove + " ; " + end
-    installed = "#{O/v:#{?#{==:#{option_name},@goto-runtime-hook-g-after-set-hook},1,}}"
+    installed = _CLOSE_INSTALLED
     exists = "#{S:#{W:#{P:#{?#{==:#{pane_id}," + picker_pane_id + "},1,}}}}"
     command = [
         "if-shell", "-F", "#{&&:" + installed + "," + exists + "}",
@@ -258,21 +259,12 @@ def picker_close_hook_body() -> str:
     return "if-shell -F " + _tmux_quote(when) + " " + _tmux_quote(invoke)
 
 
-def close_boundary_hooks() -> tuple[tuple[str, str, str], ...]:
-    """Static scalar hooks and their normalized server ownership records.
-
-    No request payload is stored in session, window, or pane options.
-    """
+def close_boundary_hooks() -> tuple[tuple[str, str], ...]:
+    """Static BEGIN/END handlers for the normal picker close event range."""
     from tmux_goto.tmux import _tmux_quote
 
-    owned = "#{O/v:#{?#{==:#{option_name}," + BEGIN_OWNER_OPTION + "},1,}}"
-    when = "#{&&:" + _VISITS_INSTALLED + "," + owned + ",#{m/r:^%[0-9]+$,#{hook_pane}}}"
+    when = "#{&&:" + _VISITS_INSTALLED + "," + _CLOSE_INSTALLED + ",#{m/r:^%[0-9]+$,#{hook_pane}}}"
     begin = "if-shell -F " + _tmux_quote(when) + " " + _tmux_quote('set-option -sF ' + CLOSING_OPTION + ' "#{hook_pane}"')
-    owned = "#{O/v:#{?#{==:#{option_name}," + END_OWNER_OPTION + "},1,}}"
-    when = "#{&&:" + owned + ",#{m/r:^%[0-9]+$," + _CLOSING_PANE + "}}"
-    clear = 'set-option -suq ' + CLOSING_OPTION
-    end = "if-shell -F " + _tmux_quote(when) + " " + _tmux_quote(clear)
-    return (
-        (BEGIN_HOOK_NAME, BEGIN_OWNER_OPTION, begin),
-        (END_HOOK_NAME, END_OWNER_OPTION, end),
-    )
+    when = "#{&&:" + _CLOSE_INSTALLED + ",#{m/r:^%[0-9]+$," + _CLOSING_PANE + "}}"
+    end = "if-shell -F " + _tmux_quote(when) + " " + _tmux_quote('set-option -suq ' + CLOSING_OPTION)
+    return ((BEGIN_HOOK_NAME, begin), (END_HOOK_NAME, end))

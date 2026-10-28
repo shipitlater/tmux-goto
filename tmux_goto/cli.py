@@ -6,15 +6,17 @@ import argparse
 import sys
 
 from tmux_goto.config import ConfigError
-from tmux_goto.install import InstallError, run_lifecycle
+from tmux_goto.install import initialize_plugin
+from tmux_goto.launcher import open_picker
+from tmux_goto.tmux import TmuxError, guard_worker_server, server_identity_from_environ
 from tmux_goto.ui.app import PickerApp
 from tmux_goto.sound import SoundError, play_sound
 
-_INTERNAL = {"install", "open", "uninstall", "finish-install", "sound"}
+_INTERNAL = {"install", "open", "finish-install", "sound"}
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the picker, or an internal install, open, or uninstall command.
+    """Run the picker, bootstrap, launcher, or sound command.
 
     The picker still takes ``--socket``, ``--client``, ``--session``,
     ``--window``, and ``--pane``. Missing picker arguments exit 2. A vanished
@@ -42,8 +44,8 @@ def _run_internal(args: list[str]) -> int:
         print(f"tmux-goto: {detail}", file=sys.stderr)
         return 2
     try:
-        run_lifecycle(command, context)
-    except (ConfigError, InstallError) as exc:
+        run_server_command(command, context)
+    except (ConfigError, TmuxError, OSError) as exc:
         print(f"tmux-goto: {exc}", file=sys.stderr)
         # finish-install is a background run-shell. A non-zero status opens
         # view mode, so that command reports on stderr and exits 0. install
@@ -52,6 +54,21 @@ def _run_internal(args: list[str]) -> int:
             return 0
         return 1
     return 0
+
+
+def run_server_command(command: str, context: tuple[str, str, str, str] | None = None) -> None:
+    """Dispatch to bootstrap or launcher using the invoking server's identity."""
+    try:
+        socket_path, server_pid = server_identity_from_environ()
+        with guard_worker_server(socket_path, server_pid):
+            if command == "open":
+                open_picker(socket_path, context)
+            elif command in ("install", "finish-install"):
+                initialize_plugin(socket_path, deferred=command == "finish-install")
+            else:
+                raise TmuxError(f"unsupported server command: {command}")
+    except FileNotFoundError as exc:
+        raise TmuxError("tmux is required") from exc
 
 
 def _run_sound(argv: list[str]) -> int:

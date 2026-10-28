@@ -37,8 +37,7 @@ from tmux_goto.bell import (
     CLOSE_REQUEST,
     BEGIN_HOOK_NAME,
     END_HOOK_NAME,
-    BEGIN_OWNER_OPTION,
-    END_OWNER_OPTION,
+    CLOSE_OPTION,
     CLOSING_OPTION,
     bell_pane_ids,
     orphan_cleanup_argv,
@@ -66,7 +65,7 @@ class Handoff:
 class ParsePendingBellsTest(unittest.TestCase):
     def test_handoff_restores_the_hup_handler_when_setup_raises(self):
         previous = signal.getsignal(signal.SIGHUP)
-        with patch("tmux_goto.install.ensure_picker_close_hook", side_effect=RuntimeError("fixture failure")):
+        with patch("tmux_goto.hooks.ensure_picker_close_hook", side_effect=RuntimeError("fixture failure")):
             with self.assertRaisesRegex(RuntimeError, "fixture failure"):
                 queue_picker_handoff("/unused-owned-socket", "%1", "/unused-owned-tty", "%2", server_pid="1")
         self.assertIs(signal.getsignal(signal.SIGHUP), previous)
@@ -343,8 +342,7 @@ class BellStateTest(unittest.TestCase):
         self.assertEqual(self.tmux("show-hooks", "-g", "pane-bell").stdout, "pane-bell\n")
         records = self.tmux("show-options", "-s", "-F", "#{option_name}").stdout.splitlines()
         self.assertEqual(set(name for name in records if name.startswith("@goto-runtime-")), {
-            "@goto-runtime-hook-g-after-set-hook",
-            BEGIN_OWNER_OPTION, END_OWNER_OPTION,
+            CLOSE_OPTION,
         })
 
     def test_delayed_prior_visits_and_bel_are_processed_before_close(self):
@@ -386,18 +384,13 @@ class BellStateTest(unittest.TestCase):
         self._wait_until(lambda: not read_pending_bells(self.sock))
 
     def test_reload_preserves_close_events_already_queued_before_removal(self):
-        self._assert_global_close_lifecycle(uninstall=False)
+        self._assert_global_close_lifecycle()
 
-    def test_uninstall_disables_close_and_visit_handlers_already_queued_before_removal(self):
-        self._assert_global_close_lifecycle(uninstall=True)
-
-    def test_uninstall_during_close_keeps_old_captured_visits_disabled(self):
-        self._assert_lifecycle_during_close("uninstall")
 
     def test_reload_during_close_preserves_the_event_range(self):
-        self._assert_lifecycle_during_close("reload")
+        self._assert_lifecycle_during_close()
 
-    def _assert_lifecycle_during_close(self, action):
+    def _assert_lifecycle_during_close(self):
         tty, origin, session, window = self._start_client()
         self._install_hooks()
         self._ring(origin)
@@ -412,11 +405,7 @@ class BellStateTest(unittest.TestCase):
         self.assertEqual(self.tmux("show-options", "-sqv", CLOSING_OPTION).stdout.strip(), picker)
         env = self.env.copy()
         env["TMUX"] = f"{self.sock},{self.tmux('display-message', '-p', '#{pid}').stdout.strip()},0"
-        if action != "reload":
-            result = subprocess.run([str(ROOT / "goto.tmux"), "uninstall"], capture_output=True, text=True, env=env)
-            self.assertEqual((result.returncode, result.stderr), (0, ""))
-        if action != "uninstall":
-            self._install_hooks()
+        self._install_hooks()
         release.touch()
         self._wait_until(lambda: self.tmux("show-options", "-sqv", "@reinstall-visit-done").stdout.strip() == "1")
         self._assert_close_finished()
@@ -447,7 +436,7 @@ class BellStateTest(unittest.TestCase):
         self._ring(origin)
         self.assertIn(origin, read_pending_bells(self.sock))
 
-    def _assert_global_close_lifecycle(self, *, uninstall):
+    def _assert_global_close_lifecycle(self):
         tty, origin, session, window = self._start_client()
         self._install_hooks()
         self._attach_client("alpha")
@@ -467,14 +456,12 @@ class BellStateTest(unittest.TestCase):
         pid = self.tmux("display-message", "-p", "#{pid}").stdout.strip()
         env = self.env.copy()
         env["TMUX"] = f"{self.sock},{pid},0"
-        result = subprocess.run([str(ROOT / "goto.tmux"), *(["uninstall"] if uninstall else [])], capture_output=True, text=True, env=env)
+        result = subprocess.run([str(ROOT / "goto.tmux")], capture_output=True, text=True, env=env)
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         release.touch()
         self._wait_until(lambda: self.tmux("show-options", "-sqv", "@arm-removal-done").stdout.strip() == "1")
         self.assertEqual(read_pending_bells(self.sock), {origin})
         self._assert_close_finished()
-        if uninstall:
-            self.assertNotIn("@goto-runtime-", self.tmux("show-options", "-s").stdout)
 
     def test_close_executor_skips_blocking_after_set_option_and_keeps_removal_hooks(self):
         tty, origin, session, window = self._start_client()
@@ -497,12 +484,10 @@ class BellStateTest(unittest.TestCase):
         self._wait_until(lambda: origin not in read_pending_bells(self.sock))
 
     def test_delayed_close_executor_does_not_close_a_fallback_for_a_removed_picker(self):
-        self._assert_delayed_close_executor(uninstall=False)
+        self._assert_delayed_close_executor()
 
-    def test_uninstall_during_a_delayed_close_does_not_recreate_runtime_records(self):
-        self._assert_delayed_close_executor(uninstall=True)
 
-    def _assert_delayed_close_executor(self, *, uninstall):
+    def _assert_delayed_close_executor(self):
         tty, origin, session, window = self._start_client()
         self._install_hooks()
         target = self.tmux("new-window", "-d", "-t", "alpha:", "-P", "-F", "#{pane_id}", "--", "sh").stdout.strip()
@@ -520,21 +505,12 @@ class BellStateTest(unittest.TestCase):
         self._wait_capture(picker, "/ Delayed direct target")
         self.tmux("send-keys", "-t", picker, "Enter")
         self._wait_until(ready.exists)
-        if uninstall:
-            pid = self.tmux("display-message", "-p", "#{pid}").stdout.strip()
-            env = self.env.copy()
-            env["TMUX"] = f"{self.sock},{pid},0"
-            result = subprocess.run([str(ROOT / "goto.tmux"), "uninstall"], capture_output=True, text=True, env=env)
-            self.assertEqual((result.returncode, result.stderr), (0, ""))
-        else:
-            self.tmux("kill-pane", "-t", picker)
+        self.tmux("kill-pane", "-t", picker)
         release.touch()
         self._wait_until(lambda: status.exists() and picker not in self._pane_ids())
         self.assertEqual(status.read_text(), "0")
         self.assertIn(origin, self._pane_ids())
         self.assertEqual(self._client_pane(tty), target)
-        if uninstall:
-            self.assertNotIn("@goto-runtime-", self.tmux("show-options", "-s").stdout)
 
     def test_direct_handoff_rechecks_server_at_atomic_close_after_crash(self):
         self._assert_direct_handoff_restarts("close")

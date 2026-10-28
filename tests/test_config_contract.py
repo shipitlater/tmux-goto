@@ -21,13 +21,9 @@ from tmux_goto.config import (
     interpret_sound_file,
     name_token,
 )
-from tmux_goto.install import (
-    InstallError,
-    run_lifecycle,
-    modal_geometry,
-    open_shell_command,
-    socket_from_environ,
-)
+from tmux_goto.cli import run_server_command
+from tmux_goto.launcher import modal_geometry, open_shell_command
+from tmux_goto.tmux import TmuxError, socket_from_environ
 from tmux_goto.tmux import list_panes_format
 
 
@@ -38,11 +34,11 @@ class ConfigContractTest(unittest.TestCase):
         self.assertEqual(socket_from_environ("/tmp/my,socket,9,1"), "/tmp/my,socket")
 
     def test_socket_rejects_missing_tmux_value(self):
-        with self.assertRaises(InstallError) as caught:
+        with self.assertRaises(TmuxError) as caught:
             socket_from_environ("")
         self.assertIn("TMUX is not set", str(caught.exception))
         for value in ("nosep", "/tmp/sock,1", ",1,0", "/tmp/sock,,0", "/tmp/sock,1,"):
-            with self.assertRaises(InstallError):
+            with self.assertRaises(TmuxError):
                 socket_from_environ(value)
 
     def test_missing_tmux_env_does_not_call_tmux(self):
@@ -50,8 +46,8 @@ class ConfigContractTest(unittest.TestCase):
         os.environ.pop("TMUX", None)
         os.environ["PATH"] = str(ROOT / "tests")
         try:
-            with self.assertRaises(InstallError) as caught:
-                run_lifecycle("install")
+            with self.assertRaises(TmuxError) as caught:
+                run_server_command("install")
         finally:
             self._restore("TMUX", saved[0])
             self._restore("PATH", saved[1])
@@ -62,9 +58,9 @@ class ConfigContractTest(unittest.TestCase):
         os.environ["TMUX"] = "/unused-owned-socket,invalid,0"
         os.environ["PATH"] = str(ROOT / "tests")
         try:
-            for command in ("install", "finish-install", "open", "uninstall"):
-                with self.subTest(command=command), self.assertRaisesRegex(InstallError, "server PID"):
-                    run_lifecycle(command)
+            for command in ("install", "finish-install", "open"):
+                with self.subTest(command=command), self.assertRaisesRegex(TmuxError, "server PID"):
+                    run_server_command(command)
         finally:
             self._restore("TMUX", saved[0])
             self._restore("PATH", saved[1])

@@ -19,9 +19,9 @@ from tmux_goto.tree import Node
 
 MIN_COLUMNS = 40
 MIN_ROWS = 10
-NORMAL_GUIDE = "j/k: row | J/K: window | h/l: session | /: search | Enter: move | q/Esc: quit"
+NORMAL_GUIDE = "j/k: row | J/K: window | h/l: session | /: search | m: hooks | Enter: move | q/Esc: quit"
 SEARCH_GUIDE = "Up/Down: move | Backspace: delete | Enter: move | Esc: cancel | Ctrl+C: quit"
-SEARCH_PROMPT = "/ search windows and panes"
+SEARCH_PROMPT = "/ search windows and panes | m: hooks"
 EMPTY_MATCHES = "  No matches"
 BELL_MARK = "[!]"
 BELL_DETAIL = "Bell: pending"
@@ -82,6 +82,9 @@ def render_screen(state, columns: int, rows: int) -> str:
         )
         return "\x1b[H\x1b[2J" + message
 
+    if state.menu_open:
+        return _hook_menu(state, columns, rows)
+
     height = list_height(rows)
     buffer: list[str] = ["\x1b[?25l\x1b[H"]
     buffer.append(_header(state, columns))
@@ -136,6 +139,24 @@ def render_screen(state, columns: int, rows: int) -> str:
     else:
         buffer.append("\x1b[?25l")
     return "".join(buffer)
+
+
+def _hook_menu(state, columns: int, rows: int) -> str:
+    lines = ["Goto Hooks (this server)", "", "Applies to every pane on this server."]
+    for index, label in enumerate(("Install Goto Hooks [i]", "Remove Goto Hooks [r]")):
+        text = truncate_to_width("  " + label, columns)
+        if index == state.menu_index:
+            text = "\x1b[7m" + text + "\x1b[0m"
+        lines.append(text)
+    lines.extend([
+        "", sanitize_text(state.menu_message),
+        "Reload or picker use may register hooks again.",
+        "Up/Down: select | Enter: run | Esc: back",
+    ])
+    lines.extend([""] * (rows - len(lines)))
+    return "\x1b[?25l\x1b[H\x1b[2J" + "\r\n".join(
+        truncate_to_width(line, columns) + "\x1b[K" for line in lines
+    )
 
 
 def _header(state, columns: int) -> str:

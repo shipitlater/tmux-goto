@@ -11,13 +11,14 @@ import select
 import time
 
 from tmux_goto.bell import cleanup_orphan_bells, read_pending_bells
-from tmux_goto.install import server_identity_from_environ
+from tmux_goto.hooks import run_hook_script
 from tmux_goto.tmux import (
     guard_worker_server,
     load_pane_records,
     queue_picker_handoff,
     set_picker_border,
     read_server_pid,
+    server_identity_from_environ,
 )
 from tmux_goto.tree import (
     RawPaneRecord,
@@ -63,6 +64,9 @@ class PickerApp:
         self.scroll_offset = 0
         self.is_search_mode = False
         self.search_query = ""
+        self.menu_open = False
+        self.menu_index = 0
+        self.menu_message = ""
         self.saved_key_before_search = None
         self.saved_scroll_before_search = 0
         self._terminal: Terminal | None = None
@@ -209,6 +213,10 @@ class PickerApp:
         name = key.name
         if name == "ctrl-c":
             return 0
+        if self.menu_open:
+            self._apply_menu_key(name)
+            self._paint()
+            return None
         if name == "up":
             self._move_row(-1)
             self._paint()
@@ -239,6 +247,12 @@ class PickerApp:
             return None
         if name == "q":
             return 0
+        if name == "m":
+            self.menu_open = True
+            self.menu_index = 0
+            self.menu_message = ""
+            self._paint()
+            return None
         if name == "/":
             self.begin_search()
             self._paint()
@@ -273,6 +287,16 @@ class PickerApp:
         """Apply one mouse event. Releases are ignored. A second click moves."""
         if mouse.released:
             return None
+        if self.menu_open:
+            if not screen_is_usable(*self._screen_size()):
+                return None
+            if mouse.button in (64, 65):
+                self.menu_index = 0 if mouse.button == 64 else 1
+            elif mouse.button == 0 and mouse.row in (4, 5):
+                self.menu_index = mouse.row - 4
+                self._run_menu_action()
+            self._paint()
+            return None
         if mouse.button in (64, 65):
             if self.visible_nodes:
                 self._move_row(-1 if mouse.button == 64 else 1)
@@ -295,6 +319,25 @@ class PickerApp:
             self._paint()
             return None
         return self._handoff(self.visible_nodes[clicked])
+
+    def _apply_menu_key(self, name: str) -> None:
+        if name in ("esc", "q", "m"):
+            self.menu_open = False
+        elif name in ("up", "k"):
+            self.menu_index = 0
+        elif name in ("down", "j"):
+            self.menu_index = 1
+        elif name in ("i", "r", "enter"):
+            if name != "enter":
+                self.menu_index = 0 if name == "i" else 1
+            self._run_menu_action()
+
+    def _run_menu_action(self) -> None:
+        action = "install" if self.menu_index == 0 else "remove"
+        try:
+            self.menu_message = run_hook_script(self.socket_path, action, self.server_pid)
+        except (OSError, RuntimeError) as exc:
+            self.menu_message = f"Failed: {exc}"
 
     def _read_chunk(self, decoder: InputDecoder, descriptor: int, chunk: bytes) -> int | None:
         pending = chunk

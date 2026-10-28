@@ -1,6 +1,6 @@
 #!/bin/sh
 # TPM entry point. Resolve this plugin directory and Python 3.10+, then let
-# Python validate settings and install or remove the picker binding.
+# Python validate settings and register the picker binding and hooks.
 #
 # run-shell opens view mode when this script exits non-zero, and TPM discards
 # its output. Rejections print an English line on stderr and exit 0. Direct
@@ -40,15 +40,10 @@ if [ "$major" -lt 3 ] || { [ "$major" -eq 3 ] && [ "$minor" -lt 10 ]; }; then
   fail "tmux-goto: Python 3.10 or newer is required"
 fi
 
-command=install
-if [ "${1:-}" = "uninstall" ]; then
-  command=uninstall
-  shift
-fi
 if [ "$#" -ne 0 ]; then
   # Not a TPM option rejection. A non-zero status would still open view mode
   # if this script were started with run-shell.
   fail "tmux-goto: unsupported arguments"
 fi
 
-"$python3_bin" -B "$plugin_dir/tmux-goto.py" "$command" || exit 0
+"$python3_bin" -B "$plugin_dir/tmux-goto.py" install || exit 0

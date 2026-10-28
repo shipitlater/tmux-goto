@@ -640,17 +640,16 @@ class AudioHookTest(ServerCase):
         self.tmux("send-keys", "-t", modal, "C-c")
         self._wait_until(lambda: modal not in self._pane_ids())
 
-    def test_reload_updates_owned_mark_hook_and_keeps_one_audio_request(self):
+    def test_reload_registers_mark_hook_and_keeps_one_audio_request(self):
         from tmux_goto.bell import MARK_HOOK_BODY
 
         self.tmux("set-hook", "-g", "pane-bell[tmux-goto]", MARK_HOOK_BODY)
-        old = self.tmux("show-options", "-gHw", "-F", "#{option_value}", "pane-bell").stdout.rstrip("\n")
-        self.tmux("set-option", "-s", "@goto-runtime-hook-g-pane-bell", old)
         self._install()
         self._install()
         live = self.tmux("show-options", "-gHw", "-F", "#{option_value}", "pane-bell").stdout
         recorded = self.tmux("show-options", "-sqv", "@goto-runtime-hook-g-pane-bell").stdout
-        self.assertEqual(live, recorded)
+        self.assertIn("sound --socket", live)
+        self.assertEqual(recorded, "")
         pane = self._bell_pane()
         self._ring(pane)
         self._wait_until(lambda: len(events(self.log)) == 1)
@@ -718,7 +717,7 @@ class AudioHookTest(ServerCase):
         self._wait_until(lambda: picker not in self._pane_ids())
         self._wait_until(lambda: not process_exists(player_pid), timeout=11)
         self.assertIn(fresh, read_pending_bells(self.sock))
-        self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-key").stdout, "Tab\n")
+        self.assertIn("tmux-goto.py", self.tmux("list-keys", "-T", "prefix", "Tab").stdout)
         for line in installed.splitlines():
             if line.startswith("@goto-runtime-"):
                 self.assertIn(line, self.tmux("show-options", "-s").stdout)

@@ -6,6 +6,7 @@ run caller-supplied shell strings.
 
 from __future__ import annotations
 
+import os
 import shlex
 import signal
 import subprocess
@@ -17,6 +18,42 @@ from tmux_goto.tree import RawPaneRecord
 TOTAL_FIELDS = 19
 _WORKER_SERVER: ContextVar[tuple[str, str] | None] = ContextVar("worker_server", default=None)
 _SERVER_ACCEPTED = "tmux-goto: worker server accepted"
+
+
+class TmuxError(RuntimeError):
+    """A tmux command or connection context could not be used."""
+
+
+def shell_quote(value: str) -> str:
+    """Quote one string for a POSIX shell single-quoted word."""
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+def socket_from_environ(tmux_env: str) -> str:
+    """Return the socket from ``TMUX`` by removing the trailing pid and index.
+
+    The socket itself may contain commas, spaces, and quotes. Only the last
+    two comma-separated fields are removed.
+    """
+    if tmux_env == "":
+        raise TmuxError("TMUX is not set; run this inside tmux")
+    if tmux_env.count(",") < 2:
+        raise TmuxError("cannot parse the tmux socket from TMUX")
+    rest, index = tmux_env.rsplit(",", 1)
+    socket_path, pid = rest.rsplit(",", 1)
+    if socket_path == "" or pid == "" or index == "":
+        raise TmuxError("cannot parse the tmux socket from TMUX")
+    return socket_path
+
+
+def server_identity_from_environ() -> tuple[str, str]:
+    """Capture the socket and server PID supplied by the invoking tmux server."""
+    tmux_env = os.environ.get("TMUX", "")
+    socket_path = socket_from_environ(tmux_env)
+    server_pid = tmux_env.rsplit(",", 2)[1]
+    if not server_pid.isdigit():
+        raise TmuxError("cannot parse the tmux server PID from TMUX")
+    return socket_path, server_pid
 
 
 def _tmux_quote(value: str) -> str:
@@ -269,7 +306,7 @@ def queue_picker_handoff(
     is waited for and the previous signal handler is restored in finally.
     """
     from tmux_goto.bell import CLOSE_REQUEST
-    from tmux_goto.install import ensure_picker_close_hook
+    from tmux_goto.hooks import ensure_picker_close_hook
 
     if server_pid is None:
         server_pid = read_server_pid(socket_path)
