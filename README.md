@@ -68,18 +68,28 @@ Set user options with `set -g`. Runtime bell state and handler enable flags use 
 | `@goto-key` | `Tab` | do not bind a key | install and reload |
 | `@goto-bell-sound` | `on` | invalid; playback fails | when playback is requested |
 | `@goto-bell-sound-file` | bundled `sounds/bell.wav` | bundled `sounds/bell.wav` | when playback is requested |
-| `@goto-window-name-option` | `@window_name` | no custom window name | when the picker starts |
-| `@goto-pane-name-option` | `@pane_name` | no custom pane name | when the picker starts |
+| `@goto-window-name-option` | no custom window name | no custom window name | when the picker starts |
+| `@goto-pane-name-option` | no custom pane name | no custom pane name | when the picker starts |
 
 `@goto-bell-sound` is `on` or `off`. `@goto-bell-sound-file` is an absolute path or a `~/` path for the current user. `~user`, relative paths, and environment variables are not expanded. A file name may contain spaces or quotes; it is one path, not a shell command.
 
-A name option is one user-option name matching `@[A-Za-z0-9_][A-Za-z0-9_-]*`, or empty to turn that custom name off. The picker reads only the local window or pane value. A local value that is only spaces still counts as set. The original window name, and the pane process, title, and path, stay searchable when the custom name is off.
+A name option explicitly enables custom names by choosing one user-option key matching `@[A-Za-z0-9_][A-Za-z0-9_-]*`. Unset or empty disables that custom name. Choose your own key; no particular key is required. The picker reads only the local window or pane value and leaves existing user options untouched. A local value that is only spaces still counts as set. The original window name, and the pane process, title, and path, stay searchable when the custom name is off.
 
 An invalid key or name option stops install before a new binding is added. Running `goto.tmux` directly prints that error on stderr and exits 0. TPM does not show it on the client status line while loading the plugin. An invalid audio option does not block the picker.
+
+## Rename in the picker
+
+Press `r` in normal mode to edit the selected row. Sessions use their native tmux name. Windows use the configured local name option, or their native name when no option is configured. Panes require `@goto-pane-name-option`; the picker shows setup guidance when it is unset or empty.
+
+The first row shows the storage target and its actual current value, initially selected. Typing replaces the selection. Left/Right, Home/End, Backspace, and Delete edit the value; Ctrl+U clears it. Enter saves and Esc cancels. Empty input removes a local custom name and restores its display fallback; native session and window names cannot be empty. Spaces, quotes, Unicode, and tmux format text are passed as literal name data. Control characters are rejected. tmux may normalize native names according to its own naming rules.
+
+Errors keep the input open. Saving refreshes names, details, and search data for every linked window row, retaining the selected session, window, or pane by ID. The configured option keys stay fixed until the next picker starts. Renaming a native window turns off its `automatic-rename`, as tmux normally does; editing a user option leaves that setting alone. In search mode, `r` remains a search character. The Hooks menu keeps `r` for removal.
 
 ## Bells
 
 A pane with an unacknowledged bell shows `[!]` in the gutter of its row. The selected pane also shows `Bell: pending`. Session and window rows do not show that mark. While the picker is open it reads every bell server option in one pass, with no more than 250ms between reads, and redraws the list only when those marks change. Moving the cursor or editing the search does not clear a bell.
+
+Opening the picker acknowledges the original pane's existing bell when that pane passes the same terminal focus and input check used to suppress audio below. The check runs before the modal takes input, including after returning focus to the terminal without changing panes. Unknown focus, focus-out, or disabled focus reports keep the mark. Bells received while the picker is open remain pending.
 
 The plugin does not set, save, or restore `pane-border-format`. To show the same mark on a pane border, add this fragment to the format you already use:
 
@@ -93,11 +103,17 @@ The bell hook records the mark before requesting background audio on the tmux se
 
 Audio options are read for every request. One server plays at most one sound at a time; overlapping requests are dropped. Playback, including Linux fallbacks, is limited to 10 seconds. The player has detached standard IO. A supervisor stops and reaps it on timeout or worker exit before releasing the server's lock. Locks live in `/tmp/tmux-goto-audio-<uid>`, a user-private directory independent of session environment variables. They use the socket path reported by the server and its PID, so connection aliases share one lock. Locks are not unlinked after each playback.
 
+Plugin audio is automatically skipped when a client has reported terminal focus-in, still has focus, and is displaying the bell pane as its input pane. One matching attached client is enough, including a client viewing a linked window. A different window or pane, focus-out, a modal picker, copy mode, or a client outside its normal input table does not count as input to that pane. Read-only, suspended, and control-mode clients do not count either. The check runs immediately before playback and applies to every `pane-bell`, without identifying agents.
+
+This requires tmux's server option `focus-events on` and a terminal that delivers focus reports. The plugin never enables it. tmux initializes clients as focused, so that flag alone is insufficient: audio continues until an actual focus-in event is observed for that attachment. Unknown focus state, missing reports, or failed queries keep audio enabled. Focus-out and detach invalidate the observation; a new attachment must report focus-in again. After changing `focus-events`, detach and reattach clients as required by tmux. Removing Goto hooks clears their focus observations. Suppression does not clear a bell mark or perform a visit acknowledgement. Native bell settings still apply, so native audio may sound even when plugin audio is skipped.
+
 Set `@goto-bell-sound off` to skip new plugin audio requests. The plugin keeps native `bell-action`, `visual-bell`, and `monitor-bell` settings. To use only plugin audio, set `bell-action none` yourself. For an English diagnostic and a nonzero exit code on audio failure, run the internal command with the intended server's identity:
 
 ```sh
 python3 -B /path/to/tmux-goto.py sound --socket "$socket" --server-pid "$server_pid"
 ```
+
+Add `--pane '%123'` with the bell pane's ID to apply the same focus check to a direct audio request. Requests without a pane ID keep playing under the audio settings.
 
 The bundled `sounds/bell.wav` was generated for tmux-goto without external samples: a 0.3-second, mono, 16-bit PCM WAV at 44,100 Hz, combining 880 Hz and 1,320 Hz sine waves with a short attack and exponential decay. It is dedicated to the public domain under [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/). This dedication applies to the WAV file.
 

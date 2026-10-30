@@ -15,12 +15,14 @@ from tmux_goto.bell import (
     close_boundary_hooks, state_hooks,
 )
 from tmux_goto.config import PLUGIN_ROOT
+from tmux_goto.focus import clear_focus_state, focus_hooks
 from tmux_goto.tmux import TmuxError, _tmux_quote, read_server_pid, run_tmux, shell_quote
 
 HOOK_ENTRY = PLUGIN_ROOT / "goto-hooks.py"
 _WINDOW_HOOKS = ("pane-bell", "pane-exited", "window-pane-changed")
 _PANE_HOOKS = ("pane-bell", "pane-exited")
-_SESSION_HOOKS = ("session-window-changed", "client-session-changed", "client-attached", "after-set-hook")
+_SESSION_HOOKS = ("session-window-changed", "client-session-changed", "client-attached", "after-set-hook",
+                  "client-focus-in", "client-focus-out", "client-detached")
 _HOOK_ORDER = _WINDOW_HOOKS + _SESSION_HOOKS
 
 
@@ -68,6 +70,7 @@ def remove_hooks(socket_path: str) -> None:
     for name in (VISITS_OPTION, CLOSE_OPTION, CLOSING_OPTION):
         commands.extend([";", "set-option", "-suq", name])
     _tmux_ok(socket_path, commands, "cannot remove Goto hooks")
+    clear_focus_state(socket_path)
 
 
 def ensure_picker_close_hook(socket_path: str) -> None:
@@ -141,13 +144,15 @@ def collect_hook_targets(socket_path: str, hook_names: tuple[str, ...] = _HOOK_O
 def merge_hook_targets(socket_path: str, targets: tuple[HookTarget, ...] | list[HookTarget]) -> None:
     """Set one reserved key, keeping unrelated keys and local inheritance."""
     bodies = {name.partition("[")[0]: body for name, body in state_hooks()}
+    for name, body in focus_hooks():
+        hook = name.partition("[")[0]
+        bodies[hook] = bodies[hook] + " ; " + body if hook in bodies else body
     if any(target.hook == "pane-bell" for target in targets):
         pid = read_server_pid(socket_path)
         command = (
             f"{shell_quote(sys.executable)} -B {shell_quote(str(PLUGIN_ROOT / 'tmux-goto.py'))}"
             f" sound --socket {shell_quote(socket_path)} --server-pid {pid}"
-            " >/dev/null 2>&1; :"
-        ).replace("#", "##")
+        ).replace("#", "##") + " --pane '#{hook_pane}' >/dev/null 2>&1; :"
         bodies["pane-bell"] += "; run-shell -b " + _tmux_quote(command)
     commands = []
     for target in targets:

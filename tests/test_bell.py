@@ -605,6 +605,7 @@ class BellStateTest(unittest.TestCase):
         return directory, ready, release
 
     def _start_direct_picker(self, tty, origin, session, window, wrapper=None, *, sole_window=False):
+        self.tmux("set-option", "-g", "@goto-pane-name-option", "@pane_name")
         supervisor, status = (Path(self.tmp.name) / name for name in ("direct-supervisor.py", "direct-status"))
         argv = [sys.executable, "-B", str(SCRIPT), "--socket", self.sock, "--client", tty,
                 "--session", session, "--window", window, "--pane", origin]

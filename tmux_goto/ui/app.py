@@ -11,10 +11,14 @@ import select
 import time
 
 from tmux_goto.bell import cleanup_orphan_bells, read_pending_bells
+from tmux_goto.config import NameSettings, load_name_settings
 from tmux_goto.hooks import run_hook_script
 from tmux_goto.tmux import (
     guard_worker_server,
     load_pane_records,
+    read_rename_target,
+    save_rename,
+    TmuxError,
     queue_picker_handoff,
     set_picker_border,
     read_server_pid,
@@ -67,6 +71,12 @@ class PickerApp:
         self.menu_open = False
         self.menu_index = 0
         self.menu_message = ""
+        self.name_settings = NameSettings("", "")
+        self.rename_target = None
+        self.rename_text = ""
+        self.rename_cursor = 0
+        self.rename_selected = False
+        self.status_message = ""
         self.saved_key_before_search = None
         self.saved_scroll_before_search = 0
         self._terminal: Terminal | None = None
@@ -97,6 +107,7 @@ class PickerApp:
         cleanup_orphan_bells(self.socket_path)
         if self.picker_pane_id:
             set_picker_border(self.socket_path, self.picker_pane_id)
+        self.name_settings = load_name_settings(self.socket_path)
         self.load_records(
             load_pane_records(
                 self.socket_path,
@@ -104,6 +115,7 @@ class PickerApp:
                 self.orig_session_id,
                 self.orig_window_id,
                 self.orig_pane_id,
+                name_settings=self.name_settings,
             )
         )
         self.apply_bell_state(read_pending_bells(self.socket_path))
@@ -213,6 +225,11 @@ class PickerApp:
         name = key.name
         if name == "ctrl-c":
             return 0
+        if self.rename_target is not None:
+            self._apply_rename_key(name)
+            self._paint()
+            return None
+        self.status_message = ""
         if self.menu_open:
             self._apply_menu_key(name)
             self._paint()
@@ -247,6 +264,10 @@ class PickerApp:
             return None
         if name == "q":
             return 0
+        if name == "r":
+            self.begin_rename()
+            self._paint()
+            return None
         if name == "m":
             self.menu_open = True
             self.menu_index = 0
@@ -287,6 +308,8 @@ class PickerApp:
         """Apply one mouse event. Releases are ignored. A second click moves."""
         if mouse.released:
             return None
+        if self.rename_target is not None:
+            return None
         if self.menu_open:
             if not screen_is_usable(*self._screen_size()):
                 return None
@@ -319,6 +342,83 @@ class PickerApp:
             self._paint()
             return None
         return self._handoff(self.visible_nodes[clicked])
+
+    def begin_rename(self) -> None:
+        """Open a selected input containing the current storage value."""
+        if not self.visible_nodes or not (0 <= self.current_index < len(self.visible_nodes)):
+            return
+        try:
+            target = read_rename_target(
+                self.socket_path, self.visible_nodes[self.current_index], self.name_settings
+            )
+        except (OSError, TmuxError) as exc:
+            self.status_message = str(exc)
+            return
+        self.rename_target = target
+        self.rename_text = target.value
+        self.rename_cursor = len(target.value)
+        self.rename_selected = True
+        self.status_message = ""
+
+    def _apply_rename_key(self, name: str) -> None:
+        if name == "esc":
+            self.rename_target = None
+            self.status_message = ""
+        elif name == "enter":
+            self._save_rename()
+        elif name in ("home", "\x01", "end", "\x05", "left", "right"):
+            if name in ("home", "\x01"):
+                self.rename_cursor = 0
+            elif name in ("end", "\x05"):
+                self.rename_cursor = len(self.rename_text)
+            elif self.rename_selected:
+                self.rename_cursor = 0 if name == "left" else len(self.rename_text)
+            else:
+                self.rename_cursor = max(0, min(len(self.rename_text), self.rename_cursor + (-1 if name == "left" else 1)))
+            self.rename_selected = False
+        elif name == "\x15":
+            self.rename_text = ""
+            self.rename_cursor = 0
+            self.rename_selected = False
+        elif name in ("backspace", "delete") or (len(name) == 1 and name.isprintable()):
+            self.status_message = ""
+            if self.rename_selected:
+                self.rename_text = ""
+                self.rename_cursor = 0
+            if name == "backspace":
+                if self.rename_cursor:
+                    self.rename_text = self.rename_text[:self.rename_cursor - 1] + self.rename_text[self.rename_cursor:]
+                    self.rename_cursor -= 1
+            elif name == "delete":
+                self.rename_text = self.rename_text[:self.rename_cursor] + self.rename_text[self.rename_cursor + 1:]
+            else:
+                self.rename_text = self.rename_text[:self.rename_cursor] + name + self.rename_text[self.rename_cursor:]
+                self.rename_cursor += 1
+            self.rename_selected = False
+
+    def _save_rename(self) -> None:
+        try:
+            save_rename(self.socket_path, self.rename_target, self.rename_text)
+        except (OSError, TmuxError) as exc:
+            self.status_message = str(exc)
+            return
+        self.rename_target = None
+        self.status_message = ""
+        try:
+            records = load_pane_records(
+                self.socket_path, self.picker_pane_id, self.orig_session_id,
+                self.orig_window_id, self.orig_pane_id, name_settings=self.name_settings,
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.status_message = f"Name saved; could not refresh: {exc}"
+            return
+        pending = {node.pane_id for node in self.all_nodes if node.has_bell}
+        self.raw_records_map = {record.pane_id: record for record in records}
+        self.all_nodes = build_tree_nodes(
+            records, self.orig_session_id, self.orig_window_id, self.orig_pane_id
+        )
+        self.update_search()
+        self.apply_bell_state(pending)
 
     def _apply_menu_key(self, name: str) -> None:
         if name in ("esc", "q", "m"):

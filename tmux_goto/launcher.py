@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import sys
+from tmux_goto.bell import BELL_PREFIX
 from tmux_goto.config import PLUGIN_ROOT
+from tmux_goto.focus import pane_has_focused_client
 from tmux_goto.tmux import TmuxError, run_tmux, shell_quote
 
 PICKER_ENTRY = PLUGIN_ROOT / "tmux-goto.py"
@@ -31,9 +33,14 @@ def open_picker(socket_path: str, context: tuple[str, str, str, str] | None) -> 
     """Capture the caller's context, then open the modal picker pane."""
     client, session, window, pane, width, height = _capture_context(socket_path, context)
     pane_width, pane_height, pos_x, pos_y = modal_geometry(width, height)
+    # Check before the modal takes input and stops counting as pane focus.
+    acknowledge = []
+    if pane_has_focused_client(socket_path, pane):
+        acknowledge = ["set-option", "-suq", BELL_PREFIX + pane, ";"]
     created = run_tmux(
         socket_path,
         [
+            *acknowledge,
             "new-pane",
             "-O",
             "-K",

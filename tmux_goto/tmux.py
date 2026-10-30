@@ -12,8 +12,13 @@ import signal
 import subprocess
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from tmux_goto.tree import RawPaneRecord
+from tmux_goto.tree import Node, RawPaneRecord
+
+if TYPE_CHECKING:
+    from tmux_goto.config import NameSettings
 
 TOTAL_FIELDS = 19
 _WORKER_SERVER: ContextVar[tuple[str, str] | None] = ContextVar("worker_server", default=None)
@@ -244,15 +249,17 @@ def load_pane_records(
     orig_session_id: str,
     orig_window_id: str,
     orig_pane_id: str,
+    *,
+    name_settings: NameSettings | None = None,
 ) -> list[RawPaneRecord]:
     """Read pane metadata and the local names configured for this picker start.
 
-    Name options are read once here. The picker does not read them again while
-    it is open.
+    Read option keys when no snapshot is supplied. The picker supplies its
+    startup snapshot again after rename, without reloading configuration.
     """
     from tmux_goto.config import load_name_settings
 
-    names = load_name_settings(socket_path)
+    names = load_name_settings(socket_path) if name_settings is None else name_settings
     pane_format = list_panes_format(names.window_option, names.pane_option)
     return parse_raw_records(
         read_list_panes(socket_path, pane_format),
@@ -261,6 +268,63 @@ def load_pane_records(
         orig_window_id,
         orig_pane_id,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class RenameTarget:
+    """One live storage location and its unformatted current value."""
+
+    scope: str
+    target_id: str
+    option: str
+    label: str
+    value: str
+
+
+def read_rename_target(socket_path: str, node: Node, names: NameSettings) -> RenameTarget:
+    """Read the actual name storage, without inheriting a parent option."""
+    scope = node.node_type
+    if scope == "session":
+        target_id, option, label = node.session_id, "", "Session name"
+    elif scope == "window":
+        target_id, option = node.window_id, names.window_option
+        label = f"Window option {option}" if option else "Window name"
+    else:
+        target_id, option = node.pane_id, names.pane_option
+        if not option:
+            raise TmuxError("Set @goto-pane-name-option to a user-option key to rename panes.")
+        label = f"Pane option {option}"
+    if option:
+        args = ["show-options", "-wqv" if scope == "window" else "-pqv", "-t", target_id, option]
+    else:
+        target = target_id + ":" if scope == "session" else target_id
+        args = ["display-message", "-p", "-t", target, "#{" + scope + "_name}"]
+    result = run_tmux(socket_path, args)
+    if result.returncode != 0:
+        raise TmuxError(result.stderr.strip() or "The rename target no longer exists.")
+    return RenameTarget(scope, target_id, option, label, result.stdout.removesuffix("\n"))
+
+
+def save_rename(socket_path: str, target: RenameTarget, value: str) -> None:
+    """Save one literal name, or remove an empty local custom name."""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise TmuxError("Names cannot contain control characters.")
+    if target.option:
+        args = ["set-option", "-w" if target.scope == "window" else "-p", "-t", target.target_id]
+        if value == "":
+            args.extend(["-uq", target.option])
+        else:
+            args.extend(["--", target.option, value])
+    else:
+        if value == "":
+            raise TmuxError("The name cannot be empty.")
+        # Both native rename commands expand formats, even with argv input.
+        args = ["rename-" + target.scope, "-t", target.target_id, "--", value.replace("#", "##")]
+    # Quote through the tmux parser so even a lone semicolon is data.
+    command = " ".join(_tmux_quote(arg) for arg in args)
+    result = run_tmux(socket_path, ["if-shell", "-F", "1", command, ""])
+    if result.returncode != 0:
+        raise TmuxError(result.stderr.strip() or "Could not rename the selected target.")
 
 
 def target_pane_id(socket_path: str, target: str) -> str:

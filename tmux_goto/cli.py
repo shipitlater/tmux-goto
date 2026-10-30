@@ -75,12 +75,13 @@ def _run_sound(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Play one tmux Goto bell")
     parser.add_argument("--socket", required=True, help="tmux socket path")
     parser.add_argument("--server-pid", required=True, type=int, help="requesting tmux server PID")
+    parser.add_argument("--pane", default="", help="bell pane ID for focus suppression")
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 1
     try:
-        play_sound(args.socket, args.server_pid)
+        play_sound(args.socket, args.server_pid, args.pane)
     except (ConfigError, SoundError, OSError) as exc:
         print(f"tmux-goto: {exc}", file=sys.stderr)
         return 1

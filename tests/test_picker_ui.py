@@ -33,7 +33,7 @@ if str(ROOT) not in sys.path:
 
 from tmux_goto.cli import main
 from tmux_goto.text import string_width
-from tmux_goto.tmux import parse_raw_records
+from tmux_goto.tmux import RenameTarget, parse_raw_records
 from tmux_goto.tree import Node, RawPaneRecord, filter_tree_nodes
 from tmux_goto.ui.app import PickerApp
 from tmux_goto.ui.input import InputDecoder, Key, Mouse
@@ -246,6 +246,18 @@ def _open_pty(rows=24, cols=80):
 
 
 class InputDecoderTest(unittest.TestCase):
+    def test_split_rename_editing_keys(self):
+        for sequence, name in (
+            (b"\x1b[D", "left"), (b"\x1bOC", "right"),
+            (b"\x1b[1~", "home"), (b"\x1b[4~", "end"), (b"\x1b[3~", "delete"),
+        ):
+            for split in range(1, len(sequence)):
+                with self.subTest(sequence=sequence, split=split):
+                    decoder = InputDecoder()
+                    self.assertEqual(decoder.feed(sequence[:split]), [])
+                    self.assertTrue(decoder.needs_more())
+                    self.assertEqual(decoder.feed(sequence[split:]), [Key(name)])
+
     def test_split_utf8_csi_ss3_and_mouse_sequences(self):
         hangul = "한".encode()
         decoder = InputDecoder()
@@ -460,6 +472,22 @@ class SearchStateTest(unittest.TestCase):
 
 
 class RenderTest(unittest.TestCase):
+    def test_rename_scrolls_unicode_input_and_keeps_cursor_within_resized_screen(self):
+        app = app_from_fixture()
+        app.rename_target = RenameTarget("pane", "%1", "@label", "Pane option @label", "")
+        app.rename_text = "한글 이름 " * 30 + "\x1b[31m\n"
+        app.rename_selected = True
+        for columns in (40, 80, 120):
+            for cursor in (0, 5, len(app.rename_text)):
+                with self.subTest(columns=columns, cursor=cursor):
+                    app.rename_cursor = cursor
+                    frame = render_screen(app, columns, 24)
+                    self.assertTrue(all(string_width(line) <= columns for line in _plain_lines(frame)))
+                    positions = re.findall(r"\x1b\[1;(\d+)H\x1b\[\?25h", frame)
+                    self.assertTrue(positions)
+                    self.assertTrue(1 <= int(positions[-1]) <= columns)
+                    self.assertNotIn("\x1b[31m", frame)
+
     def test_size_boundary_narrow_layout_hangul_and_cursor(self):
         node = make_node()
         tiny = render_screen(view([node]), 39, 10)
@@ -791,6 +819,7 @@ class BellRefreshTest(unittest.TestCase):
             patch("tmux_goto.ui.app.cleanup_orphan_bells"),
             patch("tmux_goto.ui.app.set_picker_border"),
             patch("tmux_goto.ui.app.load_pane_records", return_value=records),
+            patch("tmux_goto.ui.app.load_name_settings"),
             patch("tmux_goto.ui.app.read_pending_bells", side_effect=reader),
         ):
             app.fetch_data()
@@ -1049,6 +1078,30 @@ class BellRefreshTest(unittest.TestCase):
 
 
 class TerminalRestoreTest(unittest.TestCase):
+    def test_ctrl_c_during_rename_restores_termios_and_cursor(self):
+        master, text = _open_pty()
+
+        class RenameTerminal(Terminal):
+            def setup(self):
+                super().setup()
+                os.write(master, b"\x03")
+
+        terminal = RenameTerminal(stdin=text, stdout=text)
+        before = termios.tcgetattr(text.fileno())
+        app = app_from_fixture()
+        app.rename_target = RenameTarget("pane", "%1", "@label", "Pane option @label", "old")
+        app.rename_text, app.rename_cursor = "old", 3
+        try:
+            with _MasterDrain(master) as drain:
+                self.assertEqual(app.event_loop(terminal), 0)
+                self.assertEqual(termios.tcgetattr(text.fileno()), before)
+            self.assertEqual(drain.data.count(b"\x1b[?1049l"), 1)
+            self.assertIn(b"\x1b[?25h", drain.data)
+        finally:
+            terminal.restore()
+            text.close()
+            os.close(master)
+
     def test_restore_is_idempotent_and_returns_handlers(self):
         master, text = _open_pty()
         previous_int = signal.getsignal(signal.SIGINT)

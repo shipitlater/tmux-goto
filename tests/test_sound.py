@@ -24,6 +24,7 @@ from tmux_goto import sound
 from tmux_goto.tmux import _tmux_quote
 from tmux_goto.bell import read_pending_bells
 from tmux_goto.config import AudioSettings, BUNDLED_SOUND
+from tmux_goto.focus import pane_has_focused_client
 
 
 FAKE_PLAYER = r'''
@@ -515,9 +516,48 @@ class AudioHookTest(ServerCase):
         self.assertEqual(len(events(self.log)), 3)
         for event in events(self.log):
             self.assertEqual(event["argv"], [str(self.audio)])
-        for request in events(self.requests):
-            self.assertEqual(request["argv"], ["sound", "--socket", self.sock, "--server-pid", self.pid])
+        for index, request in enumerate(events(self.requests)):
+            expected = ["sound", "--socket", self.sock, "--server-pid", self.pid]
+            if index:
+                expected += ["--pane", pane]
+            self.assertEqual(request["argv"], expected)
         self.assertEqual(self.tmux("show-options", "-sqv", "@hash-path-user").stdout.strip(), "1")
+
+    def test_observed_focus_suppresses_audio_without_changing_marks_or_native_bells(self):
+        self.tmux("set-option", "-s", "focus-events", "on")
+        pane = self._bell_pane()
+        self.tmux("select-window", "-t", pane)
+        self._attach(120, 40)
+        native = {name: self.tmux("show-options", "-gv", name).stdout
+                  for name in ("bell-action", "visual-bell", "monitor-bell")}
+
+        def ring_and_wait(expected_players):
+            completed = len(events(self.requests))
+            self._ring(pane)
+            self._wait_until(lambda: len(events(self.requests)) > completed)
+            self.assertEqual(events(self.requests)[-1]["code"], 0)
+            self.assertEqual(len(events(self.log)), expected_players)
+            self.assertIn(pane, read_pending_bells(self.sock))
+
+        self.assertFalse(pane_has_focused_client(self.sock, pane))
+        ring_and_wait(1)
+        os.write(self.master, b"\x1b[I")
+        self._wait_until(lambda: pane_has_focused_client(self.sock, pane))
+        ring_and_wait(1)
+        os.write(self.master, b"\x1b[O")
+        self._wait_until(lambda: not pane_has_focused_client(self.sock, pane))
+        ring_and_wait(2)
+        os.write(self.master, b"\x1b[I")
+        self._wait_until(lambda: pane_has_focused_client(self.sock, pane))
+        modal = self.tmux("new-pane", "-O", "-t", pane, "-P", "-F", "#{pane_id}", "--", "sleep", "600").stdout.strip()
+        ring_and_wait(3)
+        self.tmux("kill-pane", "-t", modal)
+        self._wait_until(lambda: pane_has_focused_client(self.sock, pane))
+        ring_and_wait(3)
+        self.tmux("set-option", "-s", "focus-events", "off")
+        ring_and_wait(4)
+        for name, value in native.items():
+            self.assertEqual(self.tmux("show-options", "-gv", name).stdout, value)
 
     def test_tmux_command_arguments_preserve_literal_parser_characters(self):
         values = [

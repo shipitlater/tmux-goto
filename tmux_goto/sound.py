@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import os
 import platform
+import re
 import select
 import shutil
 import signal
@@ -15,7 +16,8 @@ import time
 from pathlib import Path
 
 from tmux_goto.config import load_playback_audio
-from tmux_goto.tmux import run_tmux
+from tmux_goto.focus import pane_has_focused_client
+from tmux_goto.tmux import guard_worker_server, run_tmux
 
 
 PLAYBACK_TIMEOUT = 10.0
@@ -28,12 +30,14 @@ class SoundError(Exception):
     """One audio request failed without changing bell state."""
 
 
-def play_sound(socket_path: str, server_pid: int) -> None:
+def play_sound(socket_path: str, server_pid: int, pane_id: str = "") -> None:
     """Read current settings and play, or drop an overlapping request.
 
     The hook supplies its installed server identity. A delayed request must
     not borrow a replacement server's settings or its playback lock.
     """
+    if pane_id and re.fullmatch(r"%[0-9]+", pane_id) is None:
+        raise SoundError("invalid bell pane ID")
     server_socket = _require_server(socket_path, server_pid)
     settings = load_playback_audio(socket_path)
     if not settings.enabled:
@@ -45,6 +49,9 @@ def play_sound(socket_path: str, server_pid: int) -> None:
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
+        with guard_worker_server(socket_path, str(server_pid)):
+            if pane_has_focused_client(socket_path, pane_id):
+                return
         if _require_server(socket_path, server_pid) != server_socket:
             raise SoundError("the audio request's tmux server no longer exists")
         _supervise(settings.sound_file, lock_fd)

@@ -411,6 +411,8 @@ class InstallServerTest(ServerCase):
         ).stdout.strip()
         self.tmux("set-option", "-w", "-t", pane, "@window_name", "Named window")
         self.tmux("set-option", "-p", "-t", pane, "@pane_name", "Unique integration pane")
+        self.tmux("set-option", "-g", "@goto-window-name-option", "@window_name")
+        self.tmux("set-option", "-g", "@goto-pane-name-option", "@pane_name")
         self.tmux("set-option", "-g", "@goto-key", "g")
         self.tmux("set-option", "-g", "monitor-bell", "off")
         self.tmux("set-option", "-g", "focus-events", "off")
@@ -981,6 +983,7 @@ class QuotedHandoffTest(ServerCase):
             "split-window", "-d", "-t", caller, "-P", "-F", "#{pane_id}", "--", "sh",
         ).stdout.strip()
         self.tmux("set-option", "-p", "-t", target, "@pane_name", "Unique handoff target")
+        self.tmux("set-option", "-g", "@goto-pane-name-option", "@pane_name")
         installed = subprocess.run([str(ROOT / "goto.tmux")], capture_output=True, text=True, env=self.env)
         self.assertEqual((installed.returncode, installed.stderr), (0, ""))
         self._attach(120, 40)

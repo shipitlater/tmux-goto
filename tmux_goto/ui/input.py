@@ -119,6 +119,19 @@ class InputDecoder:
         if buf.startswith(("\x1b[B", "\x1bOB")):
             self._buffer = buf[3:]
             return Key("down")
+        for sequence, name in (
+            ("\x1b[C", "right"), ("\x1bOC", "right"),
+            ("\x1b[D", "left"), ("\x1bOD", "left"),
+            ("\x1b[H", "home"), ("\x1bOH", "home"), ("\x1b[1~", "home"),
+            ("\x1b[F", "end"), ("\x1bOF", "end"), ("\x1b[4~", "end"),
+            ("\x1b[3~", "delete"),
+        ):
+            if buf.startswith(sequence):
+                self._buffer = buf[len(sequence):]
+                return Key(name)
+        if any(sequence.startswith(buf) for sequence in ("\x1b[1~", "\x1b[3~", "\x1b[4~")):
+            self._waiting = "prefix"
+            return _WAITING
 
         index = 1
         while index < len(buf):

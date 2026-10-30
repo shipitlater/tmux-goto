@@ -29,8 +29,8 @@ WINDOW_NAME_OPTION = "@goto-window-name-option"
 PANE_NAME_OPTION = "@goto-pane-name-option"
 
 DEFAULT_KEY = "Tab"
-DEFAULT_WINDOW_NAME = "@window_name"
-DEFAULT_PANE_NAME = "@pane_name"
+DEFAULT_WINDOW_NAME = ""
+DEFAULT_PANE_NAME = ""
 
 
 class ConfigError(Exception):

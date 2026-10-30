@@ -27,6 +27,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tmux_goto.tmux import load_pane_records
+from tmux_goto.tree import build_tree_nodes, filter_tree_nodes
 
 
 _STRUCT_NAMES = (
@@ -158,6 +159,21 @@ class IsolatedMetadataTest(unittest.TestCase):
             "GLOBAL_PANE_PARENT",
         )
 
+        for value in (None, ""):
+            if value is not None:
+                self.tmux("set-option", "-g", "@goto-window-name-option", value)
+                self.tmux("set-option", "-g", "@goto-pane-name-option", value)
+            disabled = load_pane_records(self.sock, "", "", "", "")
+            self.assertTrue(all(record.window_custom_name == "" for record in disabled))
+            self.assertTrue(all(record.pane_custom_name == "" for record in disabled))
+            nodes = build_tree_nodes(disabled)
+            raw_map = {record.pane_id: record for record in disabled}
+            self.assertEqual(filter_tree_nodes(nodes, raw_map, "linked local"), [])
+            self.assertEqual(filter_tree_nodes(nodes, raw_map, "pane local"), [])
+        self.assertEqual(self._local_option("-wv", notes_window, "@window_name"), "linked local")
+        self.assertEqual(self._local_option("-pv", notes_panes[0], "@pane_name"), "pane local")
+        self.tmux("set-option", "-g", "@goto-window-name-option", "@window_name")
+        self.tmux("set-option", "-g", "@goto-pane-name-option", "@pane_name")
         records = load_pane_records(self.sock, "", "", "", "")
         listed_sessions = set(self.tmux("list-sessions", "-F", "#{session_name}").stdout.split())
         self.assertEqual(listed_sessions, {"alpha", "zeta"})

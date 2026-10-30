@@ -8,6 +8,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +20,7 @@ from tmux_goto.config import (
     ConfigError,
     interpret_sound,
     interpret_sound_file,
+    load_name_settings,
     name_token,
 )
 from tmux_goto.cli import run_server_command
@@ -28,6 +30,17 @@ from tmux_goto.tmux import list_panes_format
 
 
 class ConfigContractTest(unittest.TestCase):
+    def test_custom_names_require_explicit_option_keys(self):
+        for raw in (None, ""):
+            with self.subTest(raw=raw), patch(
+                "tmux_goto.config.read_global_user_option", return_value=raw
+            ):
+                names = load_name_settings("socket")
+                self.assertEqual((names.window_option, names.pane_option), ("", ""))
+        with patch("tmux_goto.config.read_global_user_option", side_effect=["@label", "@task"]):
+            names = load_name_settings("socket")
+            self.assertEqual((names.window_option, names.pane_option), ("@label", "@task"))
+
     def test_socket_keeps_commas_spaces_and_quotes(self):
         socket = '/tmp/socket, dir/srv "1".sock'
         self.assertEqual(socket_from_environ(f"{socket},423,0"), socket)

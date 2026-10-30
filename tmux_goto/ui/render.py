@@ -19,7 +19,8 @@ from tmux_goto.tree import Node
 
 MIN_COLUMNS = 40
 MIN_ROWS = 10
-NORMAL_GUIDE = "j/k: row | J/K: window | h/l: session | /: search | m: hooks | Enter: move | q/Esc: quit"
+NORMAL_GUIDE = "j/k: row | J/K: window | h/l: session | r: rename | /: search | m: hooks | Enter: move | q/Esc: quit"
+RENAME_GUIDE = "Enter: save | Esc: cancel | Left/Right: edit | Ctrl+U: clear"
 SEARCH_GUIDE = "Up/Down: move | Backspace: delete | Enter: move | Esc: cancel | Ctrl+C: quit"
 SEARCH_PROMPT = "/ search windows and panes | m: hooks"
 EMPTY_MATCHES = "  No matches"
@@ -126,14 +127,19 @@ def render_screen(state, columns: int, rows: int) -> str:
                 buffer.append("\x1b[K\r\n")
 
     status_text, path_text = _detail(state)
+    status_text = getattr(state, "status_message", "") or status_text
     status_text = truncate_with_ellipsis(sanitize_text(status_text), columns)
     path_text = abbreviate_path(sanitize_text(path_text), columns)
     buffer.append(f"\x1b[34m{status_text}\x1b[0m\x1b[K\r\n")
     buffer.append(f"\x1b[90m{path_text}\x1b[0m\x1b[K\r\n")
 
-    guide = SEARCH_GUIDE if state.is_search_mode else NORMAL_GUIDE
+    renaming = getattr(state, "rename_target", None) is not None
+    guide = RENAME_GUIDE if renaming else SEARCH_GUIDE if state.is_search_mode else NORMAL_GUIDE
     buffer.append(f"\x1b[90m{truncate_to_width(guide, columns)}\x1b[0m\x1b[K")
-    if state.is_search_mode:
+    if renaming:
+        _, cursor_column = _rename_header(state, columns)
+        buffer.append(f"\x1b[1;{cursor_column}H\x1b[?25h")
+    elif state.is_search_mode:
         cursor_column = min(columns, max(1, 1 + string_width(f"/ {state.search_query}")))
         buffer.append(f"\x1b[1;{cursor_column}H\x1b[?25h")
     else:
@@ -160,7 +166,9 @@ def _hook_menu(state, columns: int, rows: int) -> str:
 
 
 def _header(state, columns: int) -> str:
-    if state.is_search_mode:
+    if getattr(state, "rename_target", None) is not None:
+        header, _ = _rename_header(state, columns)
+    elif state.is_search_mode:
         left = f"/ {state.search_query}"
         direct_count = sum(1 for node in state.visible_nodes if node.is_direct_match)
         if state.search_query:
@@ -177,6 +185,19 @@ def _header(state, columns: int) -> str:
     else:
         header = truncate_to_width(SEARCH_PROMPT, columns)
     return f"\x1b[90m{header}\x1b[0m\x1b[K\r\n"
+
+
+def _rename_header(state, columns: int) -> tuple[str, int]:
+    prompt = truncate_with_ellipsis(state.rename_target.label, columns // 2) + ": "
+    available = columns - string_width(prompt) - 1
+    before = sanitize_text(state.rename_text[:state.rename_cursor])
+    after = sanitize_text(state.rename_text[state.rename_cursor:])
+    while string_width(before) > available:
+        before = before[1:]
+    value = truncate_to_width(before + after, available)
+    if state.rename_selected:
+        value = "\x1b[7m" + value + "\x1b[27m"
+    return prompt + value, string_width(prompt + before) + 1
 
 
 def _detail(state) -> tuple[str, str]:
