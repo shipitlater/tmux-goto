@@ -15,6 +15,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from tmux_goto.bell import BELL_PREFIX
 from tmux_goto.config import load_playback_audio
 from tmux_goto.focus import pane_has_focused_client
 from tmux_goto.tmux import guard_worker_server, run_tmux
@@ -34,11 +35,18 @@ def play_sound(socket_path: str, server_pid: int, pane_id: str = "") -> None:
     """Read current settings and play, or drop an overlapping request.
 
     The hook supplies its installed server identity. A delayed request must
-    not borrow a replacement server's settings or its playback lock.
+    not borrow a replacement server's settings or its playback lock. A bell
+    in a pane that a focused client is using is cleared and never played,
+    whether or not audio is enabled or another request holds the lock.
     """
     if pane_id and re.fullmatch(r"%[0-9]+", pane_id) is None:
         raise SoundError("invalid bell pane ID")
     server_socket = _require_server(socket_path, server_pid)
+    if pane_id:
+        with guard_worker_server(socket_path, str(server_pid)):
+            if pane_has_focused_client(socket_path, pane_id):
+                run_tmux(socket_path, ["set-option", "-suq", BELL_PREFIX + pane_id])
+                return
     settings = load_playback_audio(socket_path)
     if not settings.enabled:
         return
@@ -49,9 +57,6 @@ def play_sound(socket_path: str, server_pid: int, pane_id: str = "") -> None:
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        with guard_worker_server(socket_path, str(server_pid)):
-            if pane_has_focused_client(socket_path, pane_id):
-                return
         if _require_server(socket_path, server_pid) != server_socket:
             raise SoundError("the audio request's tmux server no longer exists")
         _supervise(settings.sound_file, lock_fd)
