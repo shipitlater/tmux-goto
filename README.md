@@ -87,7 +87,7 @@ Errors keep the input open. Saving refreshes names, details, and search data for
 
 ## Bells
 
-A pane with an unacknowledged bell shows `[!]` in the gutter of its row. The selected pane also shows `Bell: pending`. Session and window rows do not show that mark. While the picker is open it reads every bell server option in one pass, with no more than 250ms between reads, and redraws the list only when those marks change. Moving the cursor or editing the search does not clear a bell.
+A pane with an unacknowledged bell shows `[!]` in the gutter of its row. The selected pane also shows `Bell: pending`. Session and window rows do not show that mark. While the picker is open it polls every bell server option in one pass on a 250ms interval. A poll that becomes due during another tmux request waits until that request finishes. The list redraws only when those marks change. Moving the cursor or editing the search does not clear a bell.
 
 Opening the picker acknowledges the original pane's existing bell when that pane passes the same terminal focus and input check used to suppress audio below. The check runs before the modal takes input, including after returning focus to the terminal without changing panes. Unknown focus, focus-out, or disabled focus reports keep the mark. Bells received while the picker is open remain pending.
 
