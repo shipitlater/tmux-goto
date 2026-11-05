@@ -1,0 +1,7 @@
+[package]
+name = "tmux-goto"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# The user-facing version is the plugin-root VERSION file, embedded at build time.
