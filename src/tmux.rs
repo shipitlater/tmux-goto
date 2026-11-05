@@ -643,7 +643,7 @@ enum Lex {
 }
 
 /// Split text the way `shlex.split(text, comments=False, posix=True)` does.
-fn split_words(text: &str) -> Result<Vec<String>, Error> {
+pub(crate) fn split_words(text: &str) -> Result<Vec<String>, Error> {
     let mut tokens = Vec::new();
     let mut token = String::new();
     let mut quoted = false;
@@ -738,11 +738,16 @@ fn is_shell_whitespace(ch: char) -> bool {
 #[cfg(test)]
 pub(crate) mod harness {
     use std::cell::Cell;
-    use std::fs;
+    use std::fs::{self, File};
+    use std::io::{Read, Write};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::io::FromRawFd;
+    use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Mutex, MutexGuard};
+    use std::time::{Duration, Instant};
 
     static PROCESS_LOCK: Mutex<()> = Mutex::new(());
     static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -918,6 +923,233 @@ pub(crate) mod harness {
         pub(crate) fn server_pid(&self) -> String {
             let result = self.must(&["display-message", "-p", "#{pid}"]);
             one_line(&result.stdout)
+        }
+
+        /// Attach a tmux client to this server with its terminal on a new PTY.
+        pub(crate) fn pty(&self, args: &[&str]) -> PtyClient {
+            PtyClient::spawn(self.socket(), &self.dir, args)
+        }
+    }
+
+    const F_GETFL: i32 = 3;
+    const F_SETFL: i32 = 4;
+    const F_SETFD: i32 = 2;
+    const FD_CLOEXEC: i32 = 1;
+    #[cfg(target_os = "macos")]
+    const O_NONBLOCK: i32 = 0x4;
+    #[cfg(target_os = "linux")]
+    const O_NONBLOCK: i32 = 0x800;
+    /// `openpty` also receives the window size.
+    #[cfg(target_os = "macos")]
+    const TIOCSWINSZ: u64 = 0x8008_7467;
+    #[cfg(target_os = "linux")]
+    const TIOCSWINSZ: u64 = 0x5414;
+    #[cfg(target_os = "macos")]
+    const SIGCONT: i32 = 19;
+    #[cfg(target_os = "linux")]
+    const SIGCONT: i32 = 18;
+
+    #[repr(C)]
+    struct Winsize {
+        ws_row: u16,
+        ws_col: u16,
+        ws_xpixel: u16,
+        ws_ypixel: u16,
+    }
+
+    unsafe extern "C" {
+        fn ioctl(fd: i32, request: u64, ...) -> i32;
+        fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+
+    #[link(name = "util")]
+    unsafe extern "C" {
+        fn openpty(
+            amaster: *mut i32,
+            aslave: *mut i32,
+            name: *mut i8,
+            termp: *mut std::ffi::c_void,
+            winp: *mut Winsize,
+        ) -> i32;
+    }
+
+    /// One tmux client whose stdin and stdout are an owned PTY.
+    ///
+    /// A background reader discards terminal output so a full PTY cannot stall
+    /// the server. Drop stops that reader and kills the client. The server
+    /// stays up until [`Server`] drops.
+    pub(crate) struct PtyClient {
+        master: File,
+        child: std::process::Child,
+        reader: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl PtyClient {
+        fn spawn(socket: &str, tmpdir: &Path, args: &[&str]) -> Self {
+            let mut master_fd = -1;
+            let mut slave_fd = -1;
+            let mut size = Winsize {
+                ws_row: 40,
+                ws_col: 120,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            let opened = unsafe {
+                openpty(
+                    &mut master_fd,
+                    &mut slave_fd,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut size,
+                )
+            };
+            assert_eq!(
+                opened,
+                0,
+                "openpty failed: {}",
+                std::io::Error::last_os_error()
+            );
+            unsafe {
+                let rc = ioctl(master_fd, TIOCSWINSZ, &mut size);
+                assert_eq!(rc, 0, "TIOCSWINSZ: {}", std::io::Error::last_os_error());
+                assert_eq!(fcntl(master_fd, F_SETFD, FD_CLOEXEC), 0);
+                assert_eq!(fcntl(slave_fd, F_SETFD, FD_CLOEXEC), 0);
+                let flags = fcntl(master_fd, F_GETFL, 0);
+                assert!(flags >= 0, "fcntl F_GETFL failed");
+                assert_eq!(fcntl(master_fd, F_SETFL, flags | O_NONBLOCK), 0);
+            }
+            let master = unsafe { File::from_raw_fd(master_fd) };
+            let slave = unsafe { OwnedFd::from_raw_fd(slave_fd) };
+            let stdin = Stdio::from(slave.try_clone().expect("dup pty slave"));
+            let stdout = Stdio::from(slave.try_clone().expect("dup pty slave"));
+            let stderr = Stdio::from(slave);
+            let child = Command::new("tmux")
+                .arg("-S")
+                .arg(socket)
+                .args(args)
+                .stdin(stdin)
+                .stdout(stdout)
+                .stderr(stderr)
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .env("TMUX_TMPDIR", tmpdir)
+                .env("TERM", "xterm-256color")
+                .process_group(0)
+                .spawn()
+                .unwrap_or_else(|err| panic!("failed to start tmux client: {err}"));
+            let mut reader_fd = master.try_clone().expect("dup pty master");
+            let reader = std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                loop {
+                    match reader_fd.read(&mut buf) {
+                        Ok(0) => break,
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            });
+            Self {
+                master,
+                child,
+                reader: Some(reader),
+            }
+        }
+
+        pub(crate) fn id(&self) -> u32 {
+            self.child.id()
+        }
+
+        pub(crate) fn write_all(&mut self, bytes: &[u8]) {
+            self.master
+                .write_all(bytes)
+                .unwrap_or_else(|err| panic!("write to pty failed: {err}"));
+        }
+
+        pub(crate) fn drain(&mut self) {
+            let mut buf = [0u8; 8192];
+            loop {
+                match self.master.read(&mut buf) {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+            }
+        }
+
+        /// Continue a client stopped by `suspend-client`.
+        pub(crate) fn cont(&self) {
+            let rc = unsafe { kill(self.id() as i32, SIGCONT) };
+            assert_eq!(
+                rc,
+                0,
+                "continue pty client: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+
+        pub(crate) fn wait_for_client(&mut self, server: &Server) -> (String, String) {
+            let pid = self.id().to_string();
+            let mut found = None;
+            wait_until(
+                || self.drain(),
+                || {
+                    let listed = server.tmux(&[
+                        "list-clients",
+                        "-F",
+                        "#{client_tty}\t#{pane_id}\t#{client_pid}",
+                    ]);
+                    for line in listed.stdout.lines() {
+                        let mut parts = line.split('\t');
+                        let (Some(tty), Some(pane), Some(client_pid)) =
+                            (parts.next(), parts.next(), parts.next())
+                        else {
+                            continue;
+                        };
+                        if client_pid == pid {
+                            found = Some((tty.to_string(), pane.to_string()));
+                            return true;
+                        }
+                    }
+                    false
+                },
+                || {
+                    format!(
+                        "client {pid} did not attach\n{}",
+                        server.tmux(&["list-clients"]).stdout
+                    )
+                },
+            );
+            found.expect("wait_until returned after the client attached")
+        }
+    }
+
+    impl Drop for PtyClient {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = self.reader.take().map(|reader| reader.join());
+        }
+    }
+
+    /// Poll until `ready` is true, draining PTY output on each pass.
+    pub(crate) fn wait_until(
+        mut drain: impl FnMut(),
+        mut ready: impl FnMut() -> bool,
+        detail: impl Fn() -> String,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            drain();
+            if ready() {
+                return;
+            }
+            if Instant::now() >= deadline {
+                panic!("timed out waiting for isolated tmux state\n{}", detail());
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 
