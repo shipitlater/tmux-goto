@@ -28,11 +28,25 @@ pub enum Error {
     Spawn(io::Error),
     /// The socket, command, or response could not be used.
     Failed(String),
+    /// Raw mode cancelled the in-flight command. The owned child was reaped
+    /// and the terminal was restored once. The UI process exit code is 0.
+    Cancelled,
 }
 
 impl Error {
-    fn failed(message: impl Into<String>) -> Self {
+    pub(crate) fn failed(message: impl Into<String>) -> Self {
         Error::Failed(message.into())
+    }
+
+    /// Picker process exit code for a UI failure.
+    ///
+    /// Cancellation is 0. A spawn or command failure is 1. This is not the
+    /// child status carried by [`Output::code`](Output::code).
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            Error::Cancelled => 0,
+            Error::Spawn(_) | Error::Failed(_) => 1,
+        }
     }
 }
 
@@ -41,6 +55,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::Spawn(err) => write!(f, "failed to start tmux: {err}"),
             Error::Failed(message) => f.write_str(message),
+            Error::Cancelled => f.write_str("cancelled"),
         }
     }
 }
@@ -49,7 +64,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Error::Spawn(err) => Some(err),
-            Error::Failed(_) => None,
+            Error::Failed(_) | Error::Cancelled => None,
         }
     }
 }
@@ -212,6 +227,12 @@ pub fn guard_worker_server(socket_path: &str, server_pid: &str) -> WorkerGuard {
 /// The returned output contains the child stdout, stderr, and exit status.
 /// A non-zero status is still [`Ok`]. [`Error::Spawn`] means `tmux` was not
 /// started. Stdin is not forwarded. This does not start a shell.
+///
+/// When a raw-mode [`Terminal`](crate::ui::terminal::Terminal) is active on
+/// this thread, the child is spawned and waited with that terminal's poll.
+/// One request runs at a time. Cancellation reaps the child, restores the
+/// terminal once, and returns [`Error::Cancelled`]. Callers that are not in
+/// raw mode still block in `Command::output` and see the same output fields.
 pub fn run<I, S>(socket_path: &str, args: I) -> Result<Output, Error>
 where
     I: IntoIterator<Item = S>,
@@ -226,20 +247,25 @@ where
         Some((_, pid)) => guarded_command(pid, &args),
         None => args,
     };
-    let child = tmux_command(socket_path)
-        .args(&command)
-        .output()
-        .map_err(Error::Spawn)?;
-    let stdout = decode_output(child.stdout, "stdout")?;
-    let stderr = decode_output(child.stderr, "stderr")?;
+    let output = if crate::ui::terminal::session_active() {
+        let mut child = tmux_command(socket_path);
+        child.args(&command);
+        crate::ui::terminal::drive_current(child)?
+    } else {
+        let child = tmux_command(socket_path)
+            .args(&command)
+            .output()
+            .map_err(Error::Spawn)?;
+        Output {
+            status: child.status,
+            stdout: decode_output(child.stdout, "stdout")?,
+            stderr: decode_output(child.stderr, "stderr")?,
+        }
+    };
     if guarded.is_some() {
-        return finish_guarded(child.status, stdout, stderr);
+        return finish_guarded(output.status, output.stdout, output.stderr);
     }
-    Ok(Output {
-        status: child.status,
-        stdout,
-        stderr,
-    })
+    Ok(output)
 }
 
 /// Build the list-panes format for the name options fixed at picker start.

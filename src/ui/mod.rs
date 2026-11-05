@@ -1,7 +1,9 @@
-//! Picker input decoding and frame rendering.
+//! Picker input decoding, frame rendering, and terminal control.
 //!
-//! These modules do not change the terminal or wait for events. The event
-//! loop owns the idle clock, and the caller owns the snapshot and bell set.
+//! [`input`] and [`render`] do not change the terminal or wait for events.
+//! [`terminal`] owns raw mode, signal wakeups, and the shared idle wait.
+//! The picker loop owns snapshots, bell sets, and mode transitions.
 
 pub mod input;
 pub mod render;
+pub mod terminal;

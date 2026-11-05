@@ -11,3 +11,4 @@ publish = false
 # Later 2.x releases ship Unicode 17 or 18, so the versions stay exact.
 icu_casemap = "=2.0.1"
 icu_properties = "=2.0.1"
+libc = "0.2"
