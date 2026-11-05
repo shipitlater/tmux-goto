@@ -205,6 +205,153 @@ pub fn read_server_pid(socket_path: &str) -> Result<String, Error> {
     )))
 }
 
+/// Message shown when the selected row is gone before the client switches.
+pub const MISSING_TARGET_MESSAGE: &str = "The move target no longer exists.";
+/// Message shown when the target still exists but `switch-client` fails.
+pub const SWITCH_FAILED_MESSAGE: &str = "Could not move to the selected pane.";
+
+/// Set the picker pane border text on the given socket.
+pub fn set_picker_border(socket_path: &str, pane_id: &str) -> Result<(), Error> {
+    let result = run(
+        socket_path,
+        [
+            "set-option",
+            "-p",
+            "-t",
+            pane_id,
+            "pane-border-format",
+            "tmux Go to",
+        ],
+    )?;
+    if !result.success() {
+        return Err(Error::failed(failure_detail(
+            &result.stderr,
+            "cannot set the picker border",
+        )));
+    }
+    Ok(())
+}
+
+/// Return the live pane id for `target`, or empty when tmux rejects it.
+pub fn target_pane_id(socket_path: &str, target: &str) -> Result<String, Error> {
+    let result = run(
+        socket_path,
+        ["display-message", "-p", "-t", target, "#{pane_id}"],
+    )?;
+    if !result.success() {
+        return Ok(String::new());
+    }
+    Ok(result.stdout.trim().to_string())
+}
+
+/// Show one message on a client. The text is an argument, not a shell command.
+pub fn display_client_message(
+    socket_path: &str,
+    client_tty: &str,
+    message: &str,
+) -> Result<(), Error> {
+    let _result = run(socket_path, ["display-message", "-c", client_tty, message])?;
+    Ok(())
+}
+
+/// Close the picker and move its client on the captured server.
+///
+/// Call [`crate::ui::terminal::Terminal::begin_handoff`] first so the tty is
+/// restored, picker stdin is not watched, and `SIGHUP` is ignored by this
+/// process and by the tmux children spawned here. Each command is waited for
+/// through the shared runner. A vanished target returns `Ok(1)`.
+pub fn queue_picker_handoff(
+    socket_path: &str,
+    picker_pane_id: &str,
+    client_tty: &str,
+    target: &str,
+    expected_pane_id: &str,
+    server_pid: &str,
+) -> Result<i32, Error> {
+    let _guard = guard_worker_server(socket_path, server_pid);
+    crate::hooks::ensure_picker_close_hook(socket_path)?;
+    let live_pane = target_pane_id(socket_path, target)?;
+    let wanted = wanted_pane_id(expected_pane_id, target);
+    let valid = !live_pane.is_empty() && (wanted.is_empty() || live_pane == wanted);
+    if !valid {
+        display_client_message(socket_path, client_tty, MISSING_TARGET_MESSAGE)?;
+    }
+    let zoom = run(
+        socket_path,
+        [
+            "display-message",
+            "-p",
+            "-t",
+            target,
+            "#{window_zoomed_flag}",
+        ],
+    )?;
+    let was_zoomed = zoom.success() && zoom.stdout.trim() == "1";
+    if !picker_pane_id.is_empty() {
+        let closed = run(
+            socket_path,
+            [
+                "set-hook",
+                "-R",
+                "-t",
+                picker_pane_id,
+                crate::bell::CLOSE_REQUEST,
+            ],
+        )?;
+        if !closed.success() {
+            return Ok(1);
+        }
+    }
+    if !valid {
+        return Ok(1);
+    }
+    let switched = run(
+        socket_path,
+        ["switch-client", "-Z", "-c", client_tty, "-t", target],
+    )?;
+    if !switched.success() {
+        let live_after = target_pane_id(socket_path, target)?;
+        let message = if !live_after.is_empty() && (wanted.is_empty() || live_after == wanted) {
+            SWITCH_FAILED_MESSAGE
+        } else {
+            MISSING_TARGET_MESSAGE
+        };
+        display_client_message(socket_path, client_tty, message)?;
+        return Ok(0);
+    }
+    if was_zoomed {
+        let condition = format!(
+            "#{{&&:#{{==:#{{pane_id}},{live_pane}}},#{{pane_active}},#{{>:#{{window_active_clients}},0}},#{{!=:#{{window_zoomed_flag}},1}}}}"
+        );
+        let command = format!("resize-pane -Z -t {}", tmux_quote(target));
+        let _zoomed = run(
+            socket_path,
+            ["if-shell", "-F", "-t", target, &condition, &command],
+        )?;
+    }
+    Ok(0)
+}
+
+fn wanted_pane_id(expected: &str, target: &str) -> String {
+    let wanted = if expected.is_empty() {
+        target.rsplit('.').next().unwrap_or("").to_string()
+    } else {
+        expected.to_string()
+    };
+    if is_percent_id(&wanted) {
+        wanted
+    } else {
+        String::new()
+    }
+}
+
+fn is_percent_id(value: &str) -> bool {
+    let Some(digits) = value.strip_prefix('%') else {
+        return false;
+    };
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 /// Keep later commands on the server that created a delayed plugin job.
 ///
 /// Commands for this socket run inside `if-shell -F '#{==:#{pid},...}'`, so a
@@ -783,7 +930,7 @@ pub(crate) mod harness {
     use std::cell::Cell;
     use std::fs::{self, File};
     use std::io::{Read, Write};
-    use std::os::fd::OwnedFd;
+    use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::io::FromRawFd;
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
@@ -1013,7 +1160,7 @@ pub(crate) mod harness {
             aslave: *mut i32,
             name: *mut i8,
             termp: *mut std::ffi::c_void,
-            winp: *mut Winsize,
+            winp: *mut std::ffi::c_void,
         ) -> i32;
     }
 
@@ -1026,6 +1173,7 @@ pub(crate) mod harness {
         master: File,
         child: std::process::Child,
         reader: Option<std::thread::JoinHandle<()>>,
+        transcript: std::sync::Arc<Mutex<Vec<u8>>>,
     }
 
     impl PtyClient {
@@ -1044,7 +1192,7 @@ pub(crate) mod harness {
                     &mut slave_fd,
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
-                    &mut size,
+                    (&mut size as *mut Winsize).cast(),
                 )
             };
             assert_eq!(
@@ -1064,6 +1212,7 @@ pub(crate) mod harness {
             }
             let master = unsafe { File::from_raw_fd(master_fd) };
             let slave = unsafe { OwnedFd::from_raw_fd(slave_fd) };
+            let transcript = std::sync::Arc::new(Mutex::new(Vec::new()));
             let stdin = Stdio::from(slave.try_clone().expect("dup pty slave"));
             let stdout = Stdio::from(slave.try_clone().expect("dup pty slave"));
             let stderr = Stdio::from(slave);
@@ -1082,6 +1231,7 @@ pub(crate) mod harness {
                 .spawn()
                 .unwrap_or_else(|err| panic!("failed to start tmux client: {err}"));
             let mut reader_fd = master.try_clone().expect("dup pty master");
+            let recorded = std::sync::Arc::clone(&transcript);
             let reader = std::thread::spawn(move || {
                 let mut buf = [0u8; 8192];
                 loop {
@@ -1091,7 +1241,11 @@ pub(crate) mod harness {
                             std::thread::sleep(Duration::from_millis(20));
                         }
                         Err(_) => break,
-                        Ok(_) => {}
+                        Ok(n) => {
+                            if let Ok(mut saved) = recorded.lock() {
+                                saved.extend_from_slice(&buf[..n]);
+                            }
+                        }
                     }
                 }
             });
@@ -1099,6 +1253,7 @@ pub(crate) mod harness {
                 master,
                 child,
                 reader: Some(reader),
+                transcript,
             }
         }
 
@@ -1110,6 +1265,33 @@ pub(crate) mod harness {
             self.master
                 .write_all(bytes)
                 .unwrap_or_else(|err| panic!("write to pty failed: {err}"));
+        }
+
+        /// Bytes read from the client PTY since it started.
+        pub(crate) fn transcript(&self) -> Vec<u8> {
+            self.transcript
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .clone()
+        }
+
+        /// Resize the client PTY and deliver `SIGWINCH` to the client process.
+        pub(crate) fn resize(&self, rows: u16, cols: u16) {
+            let mut size = Winsize {
+                ws_row: rows,
+                ws_col: cols,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            let rc = unsafe { ioctl(self.master.as_raw_fd(), TIOCSWINSZ, &mut size) };
+            assert_eq!(rc, 0, "TIOCSWINSZ: {}", std::io::Error::last_os_error());
+            let rc = unsafe { kill(self.id() as i32, libc::SIGWINCH) };
+            assert_eq!(
+                rc,
+                0,
+                "resize pty client: {}",
+                std::io::Error::last_os_error()
+            );
         }
 
         pub(crate) fn drain(&mut self) {

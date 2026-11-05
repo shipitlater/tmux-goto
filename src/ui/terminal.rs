@@ -1207,7 +1207,7 @@ mod tests {
                     &mut slave_fd,
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
-                    &mut size,
+                    (&mut size as *mut libc::winsize).cast(),
                 )
             };
             assert_eq!(opened, 0, "openpty: {}", io::Error::last_os_error());
@@ -1320,7 +1320,7 @@ mod tests {
             aslave: *mut i32,
             name: *mut i8,
             termp: *mut libc::c_void,
-            winp: *mut libc::winsize,
+            winp: *mut libc::c_void,
         ) -> i32;
     }
 

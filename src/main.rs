@@ -4,6 +4,7 @@ use std::process::ExitCode;
 
 use tmux_goto::hooks::{self, HookAction};
 use tmux_goto::tmux;
+use tmux_goto::ui::app::{self, PickerArgs};
 
 fn version() -> &'static str {
     include_str!("../VERSION").trim_end_matches(['\r', '\n'])
@@ -21,8 +22,13 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("hooks") {
         return hooks_main(&args[1..]);
     }
-    eprintln!("tmux-goto: unknown command");
-    ExitCode::from(2)
+    match parse_picker(&args) {
+        Ok(picker) => ExitCode::from(app::run(picker) as u8),
+        Err(message) => {
+            eprintln!("tmux-goto: {message}");
+            ExitCode::from(2)
+        }
+    }
 }
 
 fn print_version() -> ExitCode {
@@ -97,6 +103,44 @@ fn parse_hooks(args: &[String]) -> Result<HooksRequest, String> {
         action,
         socket,
         server_pid,
+    })
+}
+
+fn parse_picker(args: &[String]) -> Result<PickerArgs, String> {
+    let usage = "usage: tmux-goto --socket SOCKET --client TTY --session ID --window ID --pane ID";
+    let mut socket = None;
+    let mut client = None;
+    let mut session = None;
+    let mut window = None;
+    let mut pane = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let missing = |flag: &str| format!("missing value for {flag}");
+        match arg.as_str() {
+            "--socket" => {
+                socket = Some(rest.next().ok_or_else(|| missing("--socket"))?.clone());
+            }
+            "--client" => {
+                client = Some(rest.next().ok_or_else(|| missing("--client"))?.clone());
+            }
+            "--session" => {
+                session = Some(rest.next().ok_or_else(|| missing("--session"))?.clone());
+            }
+            "--window" => {
+                window = Some(rest.next().ok_or_else(|| missing("--window"))?.clone());
+            }
+            "--pane" => {
+                pane = Some(rest.next().ok_or_else(|| missing("--pane"))?.clone());
+            }
+            other => return Err(format!("unexpected argument {other}\n{usage}")),
+        }
+    }
+    Ok(PickerArgs {
+        socket: socket.ok_or_else(|| format!("missing --socket\n{usage}"))?,
+        client: client.ok_or_else(|| format!("missing --client\n{usage}"))?,
+        session: session.ok_or_else(|| format!("missing --session\n{usage}"))?,
+        window: window.ok_or_else(|| format!("missing --window\n{usage}"))?,
+        pane: pane.ok_or_else(|| format!("missing --pane\n{usage}"))?,
     })
 }
 
