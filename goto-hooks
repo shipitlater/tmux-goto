@@ -1,0 +1,5 @@
+#!/bin/sh
+# Exec this plugin's bin/tmux-goto. The path follows this script, not cwd.
+
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit
+exec "$here/bin/tmux-goto" hooks "$@"

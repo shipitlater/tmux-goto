@@ -173,6 +173,23 @@ pub fn server_identity_from_environ() -> Result<(String, String), Error> {
     Ok((socket_path, server_pid.to_string()))
 }
 
+/// Read the server PID when the caller has no matching `TMUX` value.
+///
+/// The command is `display-message -p '#{pid}'`. A non-zero status or a value
+/// that is not decimal digits fails with the tmux stderr text, or `cannot
+/// read the tmux server PID` when that text is empty.
+pub fn read_server_pid(socket_path: &str) -> Result<String, Error> {
+    let result = run(socket_path, ["display-message", "-p", "#{pid}"])?;
+    let pid = result.stdout.trim();
+    if result.success() && !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Ok(pid.to_string());
+    }
+    Err(Error::failed(failure_detail(
+        &result.stderr,
+        "cannot read the tmux server PID",
+    )))
+}
+
 /// Keep later commands on the server that created a delayed plugin job.
 ///
 /// Commands for this socket run inside `if-shell -F '#{==:#{pid},...}'`, so a
