@@ -385,10 +385,7 @@ impl Snapshot {
     ///
     /// Each row is a direct match. This is the row list for an empty query.
     pub fn visible_rows(&self) -> Vec<VisibleRow> {
-        let included = (0..self.nodes.len())
-            .map(|index| (index, true))
-            .collect::<Vec<_>>();
-        connector_rows(&self.nodes, &included)
+        full_tree_rows(&self.nodes)
     }
 
     /// Matching rows and their ancestors.
@@ -601,6 +598,17 @@ fn include_with_ancestors(key: &NodeKey, included: &mut HashSet<NodeKey>) {
         }
         NodeKey::Session { .. } => {}
     }
+}
+
+/// Full-tree connectors for `nodes`, using the same walk as [`Snapshot::visible_rows`].
+///
+/// A session, window, or pane that is not nested under its parent in this slice
+/// is omitted.
+pub(crate) fn full_tree_rows(nodes: &[Node]) -> Vec<VisibleRow> {
+    let included = (0..nodes.len())
+        .map(|index| (index, true))
+        .collect::<Vec<_>>();
+    connector_rows(nodes, &included)
 }
 
 fn connector_rows(nodes: &[Node], included: &[(usize, bool)]) -> Vec<VisibleRow> {
