@@ -2,14 +2,23 @@
 # Shared binary placement for scripts/build-local.sh and the task 14 bootstrap.
 #
 # Usage:
-#   place-binary.sh local|download PLUGIN_ROOT PINNED_VERSION CANDIDATE [command] [args...]
+#   place-binary.sh local|download PLUGIN_ROOT PINNED_VERSION CANDIDATE [--] [command [args...]]
+#   place-binary.sh download PLUGIN_ROOT PINNED_VERSION -- [command [args...]]
 #
 # The caller creates CANDIDATE on the same filesystem as PLUGIN_ROOT/bin
 # (the build and download paths use a unique name inside bin/), sets mode
 # 0755, and checks that "CANDIDATE --version" writes PINNED_VERSION followed
 # by one newline to stdout. This script does not chmod, download, checksum,
-# or invoke install itself. Extra arguments are an optional command and its
-# arguments. They are executed directly, with no shell evaluation.
+# or invoke install itself. A "--" before the optional command is not part of
+# the command. Arguments after it, or after CANDIDATE when "--" is omitted,
+# are executed directly, with no shell evaluation.
+#
+# The second form has no candidate. It is only valid in download mode. Inside
+# the lock it re-reads VERSION and checks the existing bin/tmux-goto. When
+# that binary already prints PINNED_VERSION, the optional command runs inside
+# the same hold. When it does not, the lock is released and the script exits
+# 15 with no stderr so the caller can download outside the lock. local mode
+# cannot omit the candidate.
 #
 # Lock protocol
 # - Mechanism: exclusive lock directory created with mkdir. The lock path is
@@ -65,15 +74,20 @@
 #       candidate is removed. The existing binary and any other owner's lock
 #       are untouched. The optional command is not run. Task 14 maps this to
 #       exit 0 and must not install.
-#   12  download mode only: bin/tmux-goto already prints PINNED_VERSION. The
-#       candidate is removed and the existing bytes stay. The optional command,
-#       if any, ran inside the lock and exited 0. No stderr from this script.
+#   12  download mode only: bin/tmux-goto already prints PINNED_VERSION. A
+#       candidate, if one was passed, is removed and the existing bytes stay.
+#       The optional command, if any, ran inside the lock and exited 0. No
+#       stderr from this script. The no-candidate form uses this same outcome.
 #   13  The candidate could not be renamed into place, or the arguments were
 #       unusable. The candidate is removed when it is not bin/tmux-goto.
 #       The existing binary is untouched. The optional command is not run.
 #   14  The optional command exited non-zero after outcome 0 or 12. A rename
 #       is not rolled back. The lock is released. This script writes no stderr
 #       line; the command owns the message.
+#   15  download mode, no candidate: VERSION still matches, but bin/tmux-goto
+#       does not print PINNED_VERSION. The lock is released. The existing
+#       binary is untouched. The optional command is not run. No stderr. The
+#       caller may download outside the lock and call again with a candidate.
 #   130 Interrupted by SIGINT. Owned temp files, the follow-up child, and an
 #       owned lock are removed.
 #   143 Interrupted by SIGTERM. Owned temp files, the follow-up child, and an
@@ -97,6 +111,7 @@ mode=
 plugin_dir=
 pinned=
 candidate=
+omit_candidate=0
 dest=
 lock_dir=
 lock_owned=0
@@ -381,21 +396,40 @@ run_followup() {
   return 0
 }
 
-if [ "$#" -lt 4 ]; then
+if [ "$#" -lt 3 ]; then
   finish 13 "tmux-goto: cannot place the binary"
 fi
 
 mode_arg=$1
 root_arg=$2
 pinned=$3
-cand_arg=$4
-shift 4
+shift 3
 
-cand_dir=$(CDPATH= cd -- "$(dirname -- "$cand_arg")" && pwd) || cand_dir=
-if [ -n "$cand_dir" ]; then
-  cand_base=$(basename -- "$cand_arg") || cand_base=
-  if [ -n "$cand_base" ]; then
-    candidate="$cand_dir/$cand_base"
+omit_candidate=0
+cand_arg=
+if [ "$#" -eq 0 ]; then
+  finish 13 "tmux-goto: cannot place the binary"
+fi
+if [ "$1" = "--" ]; then
+  omit_candidate=1
+  shift
+else
+  cand_arg=$1
+  shift
+  if [ "$#" -ge 1 ]; then
+    if [ "$1" = "--" ]; then
+      shift
+    fi
+  fi
+fi
+
+if [ "$omit_candidate" -eq 0 ]; then
+  cand_dir=$(CDPATH= cd -- "$(dirname -- "$cand_arg")" && pwd) || cand_dir=
+  if [ -n "$cand_dir" ]; then
+    cand_base=$(basename -- "$cand_arg") || cand_base=
+    if [ -n "$cand_base" ]; then
+      candidate="$cand_dir/$cand_base"
+    fi
   fi
 fi
 
@@ -431,7 +465,11 @@ fi
 if [ -z "$pinned" ]; then
   finish 13 "tmux-goto: cannot place the binary"
 fi
-if [ -z "$candidate" ] || [ ! -f "$candidate" ] || [ "$candidate" = "$dest" ]; then
+if [ "$omit_candidate" -eq 1 ]; then
+  if [ "$mode" != "download" ]; then
+    finish 13 "tmux-goto: cannot place the binary"
+  fi
+elif [ -z "$candidate" ] || [ ! -f "$candidate" ] || [ "$candidate" = "$dest" ]; then
   finish 13 "tmux-goto: cannot place the binary"
 fi
 
@@ -442,6 +480,16 @@ fi
 current=$(read_version_file "$plugin_dir/VERSION") || current=
 if [ "$current" != "$pinned" ]; then
   finish 10 "tmux-goto: VERSION changed before the binary was placed"
+fi
+
+if [ "$omit_candidate" -eq 1 ]; then
+  if [ -e "$dest" ] && stdout_is_pinned "$dest" "$pinned"; then
+    if ! run_followup "$@"; then
+      finish 14
+    fi
+    finish 12
+  fi
+  finish 15
 fi
 
 if [ "$mode" = "download" ] && [ -e "$dest" ]; then
