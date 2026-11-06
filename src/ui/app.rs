@@ -1,21 +1,29 @@
-//! Picker event loop: one snapshot, one visible-row list, and one bell set.
+//! Picker event loop: one snapshot, one visible-row list, one bell set, and
+//! one exclusive mode.
 //!
-//! Bell ids are not stored on nodes. Search rows and linked windows read the
-//! same set. A bell read runs only while no tmux command is in flight. If the
-//! 250ms deadline passes during a read, one catch-up follows the state update
-//! and any input queued during that read. The terminal keeps the 50ms idle
-//! rule; a bell wake does not resolve Esc early.
+//! Rename and the hook menu call the name API and hook functions directly.
+//! One tmux command runs at a time. Keys that arrive during it stay queued
+//! until that command's state update finishes, and a second mutation does not
+//! start while it is in flight. Ctrl+C, EOF, and a termination signal cancel
+//! the child, restore the terminal, and exit. Bell ids are not stored on
+//! nodes. A bell read runs only while no tmux command is in flight. If the
+//! 250ms deadline passes during a command, one catch-up follows the state
+//! update and any input queued during that command. The terminal keeps the
+//! 50ms idle rule; a bell wake does not resolve Esc early.
 
 use std::collections::HashSet;
 use std::env;
 use std::io;
 use std::time::{Duration, Instant};
 
+use icu_properties::props::{EnumeratedProperty, GeneralCategory};
+
 use crate::bell;
 use crate::config::{self, NameSettings};
+use crate::hooks::{self, HookAction};
 use crate::tmux::{self, Error as TmuxError};
 use crate::tree::{
-    build_snapshot, jump_session_next, jump_session_prev, jump_window_next, jump_window_prev,
+    build_snapshot, jump_session_next, jump_session_prev, jump_window_next, jump_window_prev, Node,
     NodeKey, NodeKind, RawPaneRecord, Snapshot, VisibleRow,
 };
 use crate::ui::input::{Event, Key, Mouse};
@@ -219,6 +227,11 @@ impl PickerApp {
                     Step::Handoff => return self.handoff(terminal),
                 }
             }
+            // Keys that arrived during a command in this batch were stored in
+            // order. Apply them only after that command has updated state.
+            if let Step::Exit(code) = self.drain_pending(terminal) {
+                return code;
+            }
         }
     }
 
@@ -287,15 +300,19 @@ impl PickerApp {
     }
 
     fn drain_pending(&mut self, terminal: &mut Terminal) -> Step {
-        let events = terminal.take_pending();
-        for event in events {
-            match self.apply_event(&event, terminal) {
-                Step::Continue => {}
-                Step::Exit(code) => return Step::Exit(code),
-                Step::Handoff => return Step::Exit(self.handoff(terminal)),
+        loop {
+            let events = terminal.take_pending();
+            if events.is_empty() {
+                return Step::Continue;
+            }
+            for event in events {
+                match self.apply_event(&event, terminal) {
+                    Step::Continue => {}
+                    Step::Exit(code) => return Step::Exit(code),
+                    Step::Handoff => return Step::Exit(self.handoff(terminal)),
+                }
             }
         }
-        Step::Continue
     }
 
     fn apply_event(&mut self, event: &Event, terminal: &mut Terminal) -> Step {
@@ -309,6 +326,13 @@ impl PickerApp {
         let name = key.name.as_str();
         if name == "ctrl-c" {
             return Step::Exit(0);
+        }
+        if self.is_rename() {
+            return self.apply_rename_key(name, terminal);
+        }
+        self.status_message.clear();
+        if self.is_menu() {
+            return self.apply_menu_key(name, terminal);
         }
         if name == "up" {
             self.move_row(-1);
@@ -362,9 +386,23 @@ impl PickerApp {
         }
         match name {
             "q" => Step::Exit(0),
-            // Rename and the hook menu are task 10. In search mode these
-            // bytes are query characters and are handled above.
-            "r" | "m" => Step::Continue,
+            // In search mode `r` is a query character and is handled above.
+            "r" => {
+                let step = self.begin_rename();
+                if matches!(step, Step::Continue) {
+                    self.show_after_mutation(terminal)
+                } else {
+                    step
+                }
+            }
+            "m" => {
+                self.mode = Mode::HookMenu {
+                    index: 0,
+                    message: String::new(),
+                };
+                self.show(terminal);
+                Step::Continue
+            }
             "/" => {
                 self.begin_search();
                 self.show(terminal);
@@ -408,6 +446,12 @@ impl PickerApp {
         if mouse.released {
             return Step::Continue;
         }
+        if self.is_rename() {
+            return Step::Continue;
+        }
+        if self.is_menu() {
+            return self.apply_menu_mouse(mouse, terminal);
+        }
         if mouse.button == 64 || mouse.button == 65 {
             if !self.visible_rows.is_empty() {
                 self.move_row(if mouse.button == 64 { -1 } else { 1 });
@@ -439,6 +483,311 @@ impl PickerApp {
             return Step::Continue;
         }
         Step::Handoff
+    }
+
+    fn apply_rename_key(&mut self, name: &str, terminal: Option<&mut Terminal>) -> Step {
+        let step = match name {
+            "esc" => {
+                self.mode = Mode::Normal;
+                self.status_message.clear();
+                Step::Continue
+            }
+            "enter" => self.save_rename(),
+            "home" | "\u{1}" | "end" | "\u{5}" | "left" | "right" => {
+                self.move_rename_cursor(name);
+                Step::Continue
+            }
+            "\u{15}" => {
+                self.clear_rename_text();
+                Step::Continue
+            }
+            "backspace" | "delete" => {
+                self.status_message.clear();
+                self.edit_rename(name);
+                Step::Continue
+            }
+            other if is_rename_char(other) => {
+                self.status_message.clear();
+                self.edit_rename(other);
+                Step::Continue
+            }
+            _ => Step::Continue,
+        };
+        if matches!(step, Step::Continue) {
+            self.show_after_mutation(terminal)
+        } else {
+            step
+        }
+    }
+
+    fn begin_rename(&mut self) -> Step {
+        let Some(node) = self.selected_node().cloned() else {
+            return Step::Continue;
+        };
+        match tmux::read_rename_target(&self.socket, &node, &self.names) {
+            Ok(target) => {
+                let cursor_chars = target.value.chars().count();
+                let text = target.value.clone();
+                self.mode = Mode::Rename {
+                    target: render_target(target),
+                    text,
+                    cursor_chars,
+                    selected: true,
+                };
+                self.status_message.clear();
+                Step::Continue
+            }
+            Err(TmuxError::Cancelled) => Step::Exit(0),
+            Err(err) => {
+                self.status_message = err.to_string();
+                Step::Continue
+            }
+        }
+    }
+
+    fn move_rename_cursor(&mut self, name: &str) {
+        let Mode::Rename {
+            text,
+            cursor_chars,
+            selected,
+            ..
+        } = &mut self.mode
+        else {
+            return;
+        };
+        let len = text.chars().count();
+        *cursor_chars = match name {
+            "home" | "\u{1}" => 0,
+            "end" | "\u{5}" => len,
+            "left" if *selected => 0,
+            "right" if *selected => len,
+            "left" => cursor_chars.saturating_sub(1),
+            "right" => (*cursor_chars + 1).min(len),
+            _ => *cursor_chars,
+        };
+        *selected = false;
+    }
+
+    fn clear_rename_text(&mut self) {
+        if let Mode::Rename {
+            text,
+            cursor_chars,
+            selected,
+            ..
+        } = &mut self.mode
+        {
+            text.clear();
+            *cursor_chars = 0;
+            *selected = false;
+        }
+    }
+
+    fn edit_rename(&mut self, name: &str) {
+        let Mode::Rename {
+            text,
+            cursor_chars,
+            selected,
+            ..
+        } = &self.mode
+        else {
+            return;
+        };
+        let mut text = text.clone();
+        let mut cursor = *cursor_chars;
+        if *selected {
+            text.clear();
+            cursor = 0;
+        }
+        match name {
+            "backspace" => {
+                if cursor > 0 {
+                    text = replace_chars(&text, cursor - 1, cursor, "");
+                    cursor -= 1;
+                }
+            }
+            "delete" => {
+                text = replace_chars(&text, cursor, cursor + 1, "");
+            }
+            other => {
+                text = replace_chars(&text, cursor, cursor, other);
+                cursor += other.chars().count();
+            }
+        }
+        if let Mode::Rename {
+            text: slot,
+            cursor_chars,
+            selected,
+            ..
+        } = &mut self.mode
+        {
+            *slot = text;
+            *cursor_chars = cursor;
+            *selected = false;
+        }
+    }
+
+    /// Save the current edit. A failed save keeps the edit buffer. A failed
+    /// refresh after a successful save keeps the previous snapshot, selection,
+    /// scroll, and bells, and shows the diagnostic.
+    fn save_rename(&mut self) -> Step {
+        let (target, value) = match &self.mode {
+            Mode::Rename { target, text, .. } => (storage_target(target), text.clone()),
+            _ => return Step::Continue,
+        };
+        match tmux::save_rename(&self.socket, &target, &value) {
+            Ok(()) => {}
+            Err(TmuxError::Cancelled) => return Step::Exit(0),
+            Err(err) => {
+                self.status_message = err.to_string();
+                return Step::Continue;
+            }
+        }
+        let previous = self.selected_key();
+        let bells = self.pending_bells.clone();
+        let scroll = self.scroll_offset;
+        self.mode = Mode::Normal;
+        self.status_message.clear();
+        match tmux::load_pane_records(
+            &self.socket,
+            &self.picker_pane_id,
+            &self.session,
+            &self.window,
+            &self.pane,
+            Some(&self.names),
+        ) {
+            Ok(records) => {
+                self.snapshot = build_snapshot(&records, &self.session, &self.window, &self.pane);
+                self.visible_rows = self.snapshot.visible_rows();
+                self.scroll_offset = scroll;
+                self.restore_selection(previous);
+                let _ = self.replace_bells(bells);
+            }
+            Err(TmuxError::Cancelled) => return Step::Exit(0),
+            Err(err) => {
+                self.scroll_offset = scroll;
+                self.status_message = format!("Name saved; could not refresh: {err}");
+            }
+        }
+        Step::Continue
+    }
+
+    fn restore_selection(&mut self, previous: Option<NodeKey>) {
+        if self.visible_rows.is_empty() {
+            self.current_index = -1;
+            self.scroll_offset = 0;
+            return;
+        }
+        if let Some(key) = previous.as_ref() {
+            if let Some(index) = self.row_for_key(key) {
+                self.current_index = index as isize;
+                return;
+            }
+        }
+        let direct = self.visible_rows.iter().position(|row| row.is_direct_match);
+        self.current_index = direct.unwrap_or(0) as isize;
+    }
+
+    fn apply_menu_key(&mut self, name: &str, terminal: Option<&mut Terminal>) -> Step {
+        let step = match name {
+            "esc" | "q" | "m" => {
+                self.mode = Mode::Normal;
+                Step::Continue
+            }
+            "up" | "k" => {
+                self.set_menu_index(0);
+                Step::Continue
+            }
+            "down" | "j" => {
+                self.set_menu_index(1);
+                Step::Continue
+            }
+            "i" | "r" | "enter" => {
+                if name != "enter" {
+                    self.set_menu_index(usize::from(name != "i"));
+                }
+                self.run_menu()
+            }
+            _ => Step::Continue,
+        };
+        if matches!(step, Step::Continue) {
+            self.show_after_mutation(terminal)
+        } else {
+            step
+        }
+    }
+
+    fn apply_menu_mouse(&mut self, mouse: &Mouse, terminal: Option<&mut Terminal>) -> Step {
+        if !screen_is_usable(self.columns, self.rows) {
+            return Step::Continue;
+        }
+        if mouse.button == 64 || mouse.button == 65 {
+            self.set_menu_index(usize::from(mouse.button != 64));
+            return self.show_after_mutation(terminal);
+        }
+        if mouse.button == 0 && (mouse.row == 4 || mouse.row == 5) {
+            self.set_menu_index((mouse.row as usize) - 4);
+            let step = self.run_menu();
+            if matches!(step, Step::Continue) {
+                return self.show_after_mutation(terminal);
+            }
+            return step;
+        }
+        self.show_after_mutation(terminal)
+    }
+
+    /// Paint a rename or menu update. A runner failure has already restored
+    /// the terminal, so another frame would be written to the main screen and
+    /// the next command would block outside the cancellable runner.
+    fn show_after_mutation(&mut self, terminal: Option<&mut Terminal>) -> Step {
+        if terminal.as_ref().is_some_and(|terminal| !terminal.is_raw()) {
+            eprintln!("tmux-goto: {}", self.mutation_diagnostic());
+            return Step::Exit(1);
+        }
+        self.show(terminal);
+        Step::Continue
+    }
+
+    fn mutation_diagnostic(&self) -> String {
+        if let Mode::HookMenu { message, .. } = &self.mode {
+            if !message.is_empty() {
+                return message.clone();
+            }
+        }
+        self.status_message.clone()
+    }
+
+    fn run_menu(&mut self) -> Step {
+        let index = match &self.mode {
+            Mode::HookMenu { index, .. } => *index,
+            _ => return Step::Continue,
+        };
+        let action = if index == 0 {
+            HookAction::Install
+        } else {
+            HookAction::Remove
+        };
+        let result = match action {
+            HookAction::Install => hooks::install_hooks(&self.socket),
+            HookAction::Remove => hooks::remove_hooks(&self.socket),
+        };
+        match result {
+            Ok(()) => self.set_menu_message(hooks::success_message(action)),
+            Err(TmuxError::Cancelled) => return Step::Exit(0),
+            Err(err) => self.set_menu_message(&format!("Failed: {err}")),
+        }
+        Step::Continue
+    }
+
+    fn set_menu_index(&mut self, index: usize) {
+        if let Mode::HookMenu { index: slot, .. } = &mut self.mode {
+            *slot = index;
+        }
+    }
+
+    fn set_menu_message(&mut self, message: &str) {
+        if let Mode::HookMenu { message: slot, .. } = &mut self.mode {
+            *slot = message.to_string();
+        }
     }
 
     fn begin_search(&mut self) {
@@ -638,6 +987,20 @@ impl PickerApp {
         matches!(self.mode, Mode::Search { .. })
     }
 
+    fn is_rename(&self) -> bool {
+        matches!(self.mode, Mode::Rename { .. })
+    }
+
+    fn is_menu(&self) -> bool {
+        matches!(self.mode, Mode::HookMenu { .. })
+    }
+
+    fn selected_node(&self) -> Option<&Node> {
+        let row = self.current_row()?;
+        let node_index = self.visible_rows.get(row)?.node_index;
+        self.snapshot.nodes().get(node_index)
+    }
+
     #[cfg(test)]
     fn search_query(&self) -> &str {
         match &self.mode {
@@ -687,6 +1050,82 @@ fn is_search_char(name: &str) -> bool {
     }
 }
 
+/// One Unicode scalar, printable the way Python `str.isprintable` is.
+fn is_rename_char(name: &str) -> bool {
+    let mut chars = name.chars();
+    match (chars.next(), chars.next()) {
+        (Some(ch), None) => is_printable_char(ch),
+        _ => false,
+    }
+}
+
+fn is_printable_char(ch: char) -> bool {
+    if ch == ' ' {
+        return true;
+    }
+    !matches!(
+        GeneralCategory::for_char(ch),
+        GeneralCategory::Control
+            | GeneralCategory::Format
+            | GeneralCategory::Surrogate
+            | GeneralCategory::PrivateUse
+            | GeneralCategory::Unassigned
+            | GeneralCategory::SpaceSeparator
+            | GeneralCategory::LineSeparator
+            | GeneralCategory::ParagraphSeparator
+    )
+}
+
+/// Replace the scalar range `[start, end)` and insert `insert` at `start`.
+fn replace_chars(text: &str, start: usize, end: usize, insert: &str) -> String {
+    let mut out = String::with_capacity(text.len() + insert.len());
+    let mut index = 0;
+    let mut inserted = false;
+    for ch in text.chars() {
+        if index == start {
+            out.push_str(insert);
+            inserted = true;
+        }
+        if index < start || index >= end {
+            out.push(ch);
+        }
+        index += 1;
+    }
+    if !inserted {
+        out.push_str(insert);
+    }
+    out
+}
+
+fn render_target(target: tmux::RenameTarget) -> render::RenameTarget {
+    render::RenameTarget {
+        scope: match target.scope {
+            NodeKind::Session => "session",
+            NodeKind::Window => "window",
+            NodeKind::Pane => "pane",
+        }
+        .to_string(),
+        target_id: target.target_id,
+        option: target.option,
+        label: target.label,
+        value: target.value,
+    }
+}
+
+fn storage_target(target: &render::RenameTarget) -> tmux::RenameTarget {
+    tmux::RenameTarget {
+        scope: match target.scope.as_str() {
+            "window" => NodeKind::Window,
+            "pane" => NodeKind::Pane,
+            _ => NodeKind::Session,
+        },
+        target_id: target.target_id.clone(),
+        option: target.option.clone(),
+        label: target.label.clone(),
+        value: target.value.clone(),
+    }
+}
+
 fn command_detail(stderr: &str, fallback: &str) -> String {
     let detail = stderr.trim();
     if detail.is_empty() {
@@ -709,6 +1148,7 @@ mod tests {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Duration;
@@ -996,17 +1436,24 @@ mod tests {
     }
 
     #[test]
-    fn normal_mode_leaves_rename_and_hook_keys_alone() {
+    fn search_keeps_rename_and_menu_keys_in_the_query() {
         let mut app = fixture_app("%1");
-        press(&mut app, "r");
-        press(&mut app, "m");
-        assert!(matches!(app.mode, Mode::Normal));
-        assert!(app.rendered().contains("j/k: row"));
+        let key = app.selected_key();
         press(&mut app, "/");
         press(&mut app, "r");
         press(&mut app, "m");
         assert_eq!(app.search_query(), "rm");
+        assert!(matches!(app.mode, Mode::Search { .. }));
         assert!(app.rendered().contains("/ rm"));
+        press(&mut app, "esc");
+        assert_eq!(app.selected_key(), key);
+        press(&mut app, "m");
+        assert!(matches!(
+            app.mode,
+            Mode::HookMenu { index: 0, ref message } if message.is_empty()
+        ));
+        assert!(app.rendered().contains("Goto Hooks (this server)"));
+        assert_eq!(app.selected_key(), key);
     }
 
     #[test]
@@ -1139,11 +1586,12 @@ mod tests {
 
     struct OwnedPicker {
         child: std::process::Child,
-        master: std::fs::File,
+        master: Option<std::fs::File>,
         output: Arc<Mutex<Vec<u8>>>,
         stderr: Arc<Mutex<Vec<u8>>>,
         reader: Option<thread::JoinHandle<()>>,
         err_reader: Option<thread::JoinHandle<()>>,
+        release_master: Arc<AtomicBool>,
     }
 
     impl OwnedPicker {
@@ -1187,15 +1635,23 @@ mod tests {
             let stderr = child.stderr.take().expect("stderr");
             let output = Arc::new(Mutex::new(Vec::new()));
             let recorded = Arc::clone(&output);
+            let release_master = Arc::new(AtomicBool::new(false));
+            let release_reader = Arc::clone(&release_master);
             let mut reader_fd = unsafe { std::fs::File::from_raw_fd(master_fd) };
             // master_fd was moved into reader_fd. Keep a clone for writes.
             let master = reader_fd.try_clone().expect("dup master");
             let reader = thread::spawn(move || {
                 let mut buf = [0u8; 8192];
                 loop {
+                    if release_reader.load(Ordering::SeqCst) {
+                        break;
+                    }
                     match reader_fd.read(&mut buf) {
                         Ok(0) => break,
                         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            if release_reader.load(Ordering::SeqCst) {
+                                break;
+                            }
                             thread::sleep(Duration::from_millis(10));
                         }
                         Err(_) => break,
@@ -1225,11 +1681,12 @@ mod tests {
             });
             Self {
                 child,
-                master,
+                master: Some(master),
                 output,
                 stderr: errors,
                 reader: Some(reader),
                 err_reader: Some(err_reader),
+                release_master,
             }
         }
 
@@ -1244,8 +1701,19 @@ mod tests {
 
         fn write(&mut self, bytes: &[u8]) {
             self.master
+                .as_mut()
+                .expect("picker pty is open")
                 .write_all(bytes)
                 .unwrap_or_else(|err| panic!("write picker pty: {err}"));
+        }
+
+        /// Close every PTY master fd so the picker stdin reads EOF.
+        fn close_input(&mut self) {
+            self.release_master.store(true, Ordering::SeqCst);
+            if let Some(reader) = self.reader.take() {
+                let _ = reader.join();
+            }
+            self.master.take();
         }
 
         fn wait_text(&self, needle: &str, timeout: Duration) -> String {
@@ -1258,6 +1726,24 @@ mod tests {
                 if Instant::now() >= deadline {
                     panic!(
                         "timed out waiting for {needle:?}\n--- picker ---\n{text}\n--- stderr ---\n{}",
+                        String::from_utf8_lossy(&self.stderr.lock().unwrap())
+                    );
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        fn wait_frame(&self, needle: &str, timeout: Duration) -> String {
+            let deadline = Instant::now() + timeout;
+            loop {
+                let text = self.text();
+                let frame = last_frame(&text);
+                if frame.contains(needle) {
+                    return text;
+                }
+                if Instant::now() >= deadline {
+                    panic!(
+                        "timed out waiting for {needle:?} in the current frame\n--- frame ---\n{frame}\n--- stderr ---\n{}",
                         String::from_utf8_lossy(&self.stderr.lock().unwrap())
                     );
                 }
@@ -1472,6 +1958,14 @@ mod tests {
 
     fn last_frame(text: &str) -> &str {
         text.rsplit("\u{1b}[H").next().unwrap_or(text)
+    }
+
+    /// A lone Esc is resolved only after the idle window. The next key has to
+    /// wait, or the decoder treats Esc plus that key as an unknown sequence.
+    fn leave_with_escape(picker: &mut OwnedPicker, needle: &str) -> String {
+        picker.write(b"\x1b");
+        thread::sleep(Duration::from_millis(80));
+        picker.wait_frame(needle, Duration::from_secs(2))
     }
 
     fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
@@ -2174,5 +2668,1275 @@ mod tests {
         let (code, _, err) = picker.finish();
         assert_eq!(code, 0, "{err}");
         drop(client);
+    }
+
+    fn guard(server: &Server) -> tmux::WorkerGuard {
+        tmux::guard_worker_server(server.socket(), &server.server_pid())
+    }
+
+    fn started_app(server: &Server) -> PickerApp {
+        let session = server.display("alpha:", "#{session_id}");
+        let window = server.display("alpha:0", "#{window_id}");
+        let pane = server.display("alpha:0", "#{pane_id}");
+        let mut app = PickerApp::from_args(PickerArgs {
+            socket: server.socket().to_string(),
+            client: "client".to_string(),
+            session,
+            window,
+            pane,
+        });
+        app.picker_pane_id.clear();
+        app.fetch()
+            .unwrap_or_else(|err| panic!("fetch picker: {err}"));
+        app.columns = 120;
+        app.rows = 24;
+        let _ = app.rendered();
+        app
+    }
+
+    fn select_row(app: &mut PickerApp, kind: NodeKind, id: Option<&str>) -> NodeKey {
+        let index = app
+            .visible_rows
+            .iter()
+            .position(|row| {
+                let node = &app.snapshot.nodes()[row.node_index];
+                node.key.kind() == kind
+                    && match id {
+                        None => true,
+                        Some(id) => {
+                            node.session_id == id || node.window_id == id || node.pane_id == id
+                        }
+                    }
+            })
+            .unwrap_or_else(|| panic!("no {kind:?} row for {id:?}"));
+        app.current_index = index as isize;
+        app.selected_key().expect("selected row")
+    }
+
+    fn type_chars(app: &mut PickerApp, text: &str) {
+        for ch in text.chars() {
+            press(app, &ch.to_string());
+        }
+    }
+
+    fn assert_rename(app: &PickerApp, text: &str, cursor: usize, selected: bool) {
+        match &app.mode {
+            Mode::Rename {
+                text: got,
+                cursor_chars,
+                selected: is_selected,
+                ..
+            } => {
+                assert_eq!(got, text, "rename text");
+                assert_eq!(*cursor_chars, cursor, "rename cursor");
+                assert_eq!(*is_selected, selected, "rename selection");
+            }
+            other => panic!("expected rename mode, got {other:?}"),
+        }
+    }
+
+    fn session_name(server: &Server, session: &str) -> String {
+        server.display(&format!("{session}:"), "#{session_name}")
+    }
+
+    #[test]
+    fn rename_edits_scalars_cancels_and_retries_after_errors() {
+        let server = Server::new();
+        let _guard = guard(&server);
+        let mut app = started_app(&server);
+        let session = app.session.clone();
+        let pane = app.pane.clone();
+        let key = select_row(&mut app, NodeKind::Session, Some(&session));
+
+        press(&mut app, "r");
+        assert_rename(&app, "alpha", "alpha".chars().count(), true);
+        press(&mut app, "left");
+        assert_rename(&app, "alpha", 0, false);
+        press(&mut app, "esc");
+        assert!(matches!(app.mode, Mode::Normal));
+        assert_eq!(session_name(&server, &session), "alpha");
+        assert_eq!(app.selected_key(), Some(key.clone()));
+
+        press(&mut app, "r");
+        press(&mut app, "right");
+        assert_rename(&app, "alpha", "alpha".chars().count(), false);
+        press(&mut app, "home");
+        press(&mut app, "end");
+        press(&mut app, "\u{1}");
+        assert_rename(&app, "alpha", 0, false);
+        press(&mut app, "\u{5}");
+        assert_rename(&app, "alpha", "alpha".chars().count(), false);
+        press(&mut app, "esc");
+
+        press(&mut app, "r");
+        type_chars(&mut app, "e\u{0301}한");
+        assert_rename(&app, "e\u{0301}한", 3, false);
+        press(&mut app, "left");
+        press(&mut app, "backspace");
+        assert_rename(&app, "e한", 1, false);
+        press(&mut app, "delete");
+        assert_rename(&app, "e", 1, false);
+        press(&mut app, "\u{15}");
+        assert_rename(&app, "", 0, false);
+        press(&mut app, "esc");
+        assert_eq!(session_name(&server, &session), "alpha");
+
+        let pane_key = select_row(&mut app, NodeKind::Pane, Some(&pane));
+        press(&mut app, "r");
+        assert!(matches!(app.mode, Mode::Normal));
+        assert!(
+            app.status_message.contains("@goto-pane-name-option"),
+            "{}",
+            app.status_message
+        );
+        assert!(app.rendered().contains("@goto-pane-name-option"));
+        assert_eq!(app.selected_key(), Some(pane_key));
+
+        let root = server.root().to_str().unwrap().to_string();
+        server.must(&[
+            "new-session",
+            "-d",
+            "-s",
+            "duplicate",
+            "-c",
+            &root,
+            "--",
+            "sleep",
+            "300",
+        ]);
+        select_row(&mut app, NodeKind::Session, Some(&session));
+        press(&mut app, "r");
+        type_chars(&mut app, "duplicate");
+        press(&mut app, "enter");
+        assert!(
+            app.status_message.contains("duplicate"),
+            "{}",
+            app.status_message
+        );
+        assert_rename(&app, "duplicate", "duplicate".chars().count(), false);
+        app.apply_mouse(
+            &Mouse {
+                button: 0,
+                column: 5,
+                row: 5,
+                released: false,
+            },
+            None,
+        );
+        assert!(app.is_rename());
+        assert!(app.status_message.contains("duplicate"));
+        press(&mut app, "\u{15}");
+        assert_rename(&app, "", 0, false);
+        assert!(
+            app.status_message.contains("duplicate"),
+            "Ctrl+U keeps the error: {}",
+            app.status_message
+        );
+        press(&mut app, "enter");
+        assert!(
+            app.status_message.contains("empty"),
+            "{}",
+            app.status_message
+        );
+        assert_rename(&app, "", 0, false);
+        type_chars(&mut app, "alpha2");
+        assert!(app.status_message.is_empty(), "{}", app.status_message);
+        press(&mut app, "enter");
+        assert!(matches!(app.mode, Mode::Normal), "{}", app.status_message);
+        assert_eq!(session_name(&server, &session), "alpha2");
+        assert_eq!(app.selected_key().as_ref(), Some(&key));
+
+        press(&mut app, "/");
+        press(&mut app, "r");
+        assert_eq!(app.search_query(), "r");
+        assert!(!app.is_rename());
+        press(&mut app, "esc");
+
+        let victim = server.must(&[
+            "new-window",
+            "-d",
+            "-P",
+            "-F",
+            "#{window_id}",
+            "-c",
+            &root,
+            "--",
+            "sleep",
+            "300",
+        ]);
+        let victim_id = victim.stdout.trim().to_string();
+        let mut app = started_app(&server);
+        let key = select_row(&mut app, NodeKind::Window, Some(&victim_id));
+        press(&mut app, "r");
+        type_chars(&mut app, "missing target");
+        server.must(&["kill-window", "-t", &victim_id]);
+        press(&mut app, "enter");
+        assert!(app.is_rename());
+        assert_rename(
+            &app,
+            "missing target",
+            "missing target".chars().count(),
+            false,
+        );
+        assert!(!app.status_message.is_empty(), "missing-target status");
+        assert_eq!(app.selected_key(), Some(key));
+        assert!(matches!(press(&mut app, "ctrl-c"), Step::Exit(0)));
+        assert_eq!(session_name(&server, &session), "alpha2");
+    }
+
+    #[test]
+    fn rename_saves_native_names_and_keeps_the_selected_key() {
+        let server = Server::new();
+        let _guard = guard(&server);
+        let root = server.root().to_str().unwrap().to_string();
+        server.must(&[
+            "new-session",
+            "-d",
+            "-s",
+            "beta",
+            "-c",
+            &root,
+            "--",
+            "sleep",
+            "300",
+        ]);
+        let mut app = started_app(&server);
+        let session = app.session.clone();
+        let window = app.window.clone();
+        let key = select_row(&mut app, NodeKind::Session, Some(&session));
+        press(&mut app, "r");
+        assert_rename(&app, "alpha", "alpha".chars().count(), true);
+        let name = "zeta 한글 ' \" $HOME #{pid} ##{pid} #(printf x)";
+        type_chars(&mut app, name);
+        press(&mut app, "enter");
+        assert!(matches!(app.mode, Mode::Normal), "{}", app.status_message);
+        assert_eq!(session_name(&server, &session), name);
+        assert_eq!(app.selected_key(), Some(key));
+        let sessions: Vec<_> = app
+            .snapshot
+            .nodes()
+            .iter()
+            .filter(|node| node.key.kind() == NodeKind::Session)
+            .map(|node| node.session_name.clone())
+            .collect();
+        assert_eq!(sessions, vec!["beta".to_string(), name.to_string()]);
+        let selected = app.selected_node().expect("session row");
+        assert!(selected.location.contains(name), "{}", selected.location);
+
+        let key = select_row(&mut app, NodeKind::Window, Some(&window));
+        for name in [
+            ";",
+            "-leading",
+            "window 한글 ' \" $HOME #{pid} ##{pid} #(printf x)",
+        ] {
+            press(&mut app, "r");
+            type_chars(&mut app, name);
+            press(&mut app, "enter");
+            assert!(matches!(app.mode, Mode::Normal), "{}", app.status_message);
+            assert_eq!(server.display(&window, "#{window_name}"), name);
+            assert_eq!(app.selected_key(), Some(key.clone()));
+        }
+        assert_eq!(
+            server
+                .must(&["show-options", "-wv", "-t", &window, "automatic-rename",])
+                .stdout,
+            "off\n"
+        );
+    }
+
+    #[test]
+    fn rename_saves_local_names_on_fixed_option_keys() {
+        let server = Server::new();
+        let _guard = guard(&server);
+        let root = server.root().to_str().unwrap().to_string();
+        server.must(&["set-option", "-g", "@goto-window-name-option", "@label"]);
+        server.must(&["set-option", "-g", "@goto-pane-name-option", "@task"]);
+        server.must(&["set-option", "-wg", "@label", "parent window"]);
+        server.must(&["set-option", "-wg", "@task", "parent pane"]);
+        server.must(&[
+            "set-option",
+            "-w",
+            "-t",
+            "alpha:0",
+            "automatic-rename",
+            "on",
+        ]);
+        server.must(&[
+            "new-session",
+            "-d",
+            "-s",
+            "beta",
+            "-c",
+            &root,
+            "--",
+            "sleep",
+            "300",
+        ]);
+        server.must(&["link-window", "-s", "alpha:0", "-t", "beta:"]);
+        let mut app = started_app(&server);
+        let window = app.window.clone();
+        let pane = app.pane.clone();
+        let key = select_row(&mut app, NodeKind::Window, Some(&window));
+        press(&mut app, "r");
+        assert_rename(&app, "", 0, true);
+        match &app.mode {
+            Mode::Rename { target, .. } => assert_eq!(target.label, "Window option @label"),
+            other => panic!("expected rename, got {other:?}"),
+        }
+        server.must(&["set-option", "-g", "@goto-window-name-option", "@changed"]);
+        let value = "linked 한글 #{pid}";
+        type_chars(&mut app, value);
+        press(&mut app, "enter");
+        assert!(matches!(app.mode, Mode::Normal), "{}", app.status_message);
+        assert_eq!(
+            server
+                .must(&["show-options", "-wv", "-t", &window, "@label"])
+                .stdout,
+            format!("{value}\n")
+        );
+        assert_eq!(
+            server
+                .must(&["show-options", "-wqv", "-t", &window, "@changed"])
+                .stdout,
+            ""
+        );
+        assert_eq!(app.selected_key(), Some(key));
+        let linked: Vec<_> = app
+            .snapshot
+            .nodes()
+            .iter()
+            .filter(|node| node.key.kind() == NodeKind::Window && node.window_id == window)
+            .collect();
+        assert_eq!(linked.len(), 2);
+        assert!(linked.iter().all(|node| node.custom_name == value));
+        assert_eq!(
+            server
+                .must(&["show-options", "-wv", "-t", &window, "automatic-rename",])
+                .stdout,
+            "on\n"
+        );
+        assert!(app.rendered().contains(value));
+        assert!(!app.snapshot.search("linked 한글").is_empty());
+        press(&mut app, "r");
+        press(&mut app, "backspace");
+        press(&mut app, "enter");
+        assert!(matches!(app.mode, Mode::Normal), "{}", app.status_message);
+        assert_eq!(
+            server
+                .must(&["show-options", "-wqv", "-t", &window, "@label"])
+                .stdout,
+            ""
+        );
+        assert_eq!(
+            server.must(&["show-options", "-wgv", "@label"]).stdout,
+            "parent window\n"
+        );
+        assert!(app.snapshot.search("linked 한글").is_empty());
+
+        let key = select_row(&mut app, NodeKind::Pane, Some(&pane));
+        press(&mut app, "r");
+        assert_rename(&app, "", 0, true);
+        let sentinel = server.root().join("injected");
+        let pane_value = format!(
+            "pane 한글 ' \" $HOME #{{pid}} ; $(touch {})",
+            sentinel.display()
+        );
+        type_chars(&mut app, &pane_value);
+        press(&mut app, "enter");
+        assert!(matches!(app.mode, Mode::Normal), "{}", app.status_message);
+        assert_eq!(
+            server
+                .must(&["show-options", "-pqv", "-t", &pane, "@task"])
+                .stdout,
+            format!("{pane_value}\n")
+        );
+        assert!(!sentinel.exists());
+        assert_eq!(app.selected_key(), Some(key));
+        assert_eq!(
+            app.snapshot
+                .nodes()
+                .iter()
+                .filter(|node| {
+                    node.key.kind() == NodeKind::Pane
+                        && node.pane_id == pane
+                        && node.custom_name == pane_value
+                })
+                .count(),
+            2
+        );
+        press(&mut app, "r");
+        press(&mut app, "\u{15}");
+        press(&mut app, "enter");
+        assert_eq!(
+            server
+                .must(&["show-options", "-pqv", "-t", &pane, "@task"])
+                .stdout,
+            ""
+        );
+    }
+
+    #[test]
+    fn rename_keeps_scroll_selection_and_surviving_bells() {
+        let server = Server::new();
+        let _guard = guard(&server);
+        let root = server.root().to_str().unwrap().to_string();
+        for index in 0..12 {
+            server.must(&[
+                "new-window",
+                "-d",
+                "-t",
+                "alpha:",
+                "-n",
+                &format!("w{index}"),
+                "-c",
+                &root,
+                "--",
+                "sleep",
+                "300",
+            ]);
+        }
+        server.must(&[
+            "split-window",
+            "-t",
+            "alpha:0",
+            "-d",
+            "-h",
+            "--",
+            "sleep",
+            "300",
+        ]);
+        let mut app = started_app(&server);
+        let live = app.pane.clone();
+        let windows: Vec<(usize, String)> = app
+            .visible_rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| {
+                let node = &app.snapshot.nodes()[row.node_index];
+                (node.key.kind() == NodeKind::Window).then_some((index, node.window_id.clone()))
+            })
+            .collect();
+        let (index, _) = windows[windows.len() / 2].clone();
+        let host = windows[windows.len() - 2].1.clone();
+        let victim = windows[windows.len() - 1].1.clone();
+        let dead = app
+            .snapshot
+            .nodes()
+            .iter()
+            .find(|node| node.key.kind() == NodeKind::Pane && node.window_id == victim)
+            .expect("victim pane")
+            .pane_id
+            .clone();
+        app.rows = 10;
+        app.current_index = index as isize;
+        let _ = app.rendered();
+        let scroll = app.scroll_offset;
+        let key = app.selected_key().expect("window");
+        assert!(scroll > 0, "scroll {scroll}");
+        let created = server.must(&[
+            "split-window",
+            "-t",
+            &host,
+            "-d",
+            "-h",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "--",
+            "sleep",
+            "300",
+        ]);
+        let fresh = created.stdout.trim().to_string();
+        server.must(&["set-option", "-s", &format!("@goto-bell-{live}"), "1"]);
+        server.must(&["set-option", "-s", &format!("@goto-bell-{fresh}"), "1"]);
+        server.must(&["kill-window", "-t", &victim]);
+        app.pending_bells.insert(live.clone());
+        app.pending_bells.insert(dead.clone());
+        press(&mut app, "r");
+        type_chars(&mut app, "kept-window");
+        press(&mut app, "enter");
+        assert!(matches!(app.mode, Mode::Normal), "{}", app.status_message);
+        assert_eq!(app.selected_key(), Some(key.clone()));
+        assert_eq!(app.scroll_offset, scroll);
+        assert!(app.pending_bells.contains(&live));
+        assert!(!app.pending_bells.contains(&dead));
+        assert!(
+            !app.pending_bells.contains(&fresh),
+            "new pane bell is not copied onto the saved snapshot"
+        );
+        let read = bell::read_pending_bells(server.socket()).expect("next bell poll");
+        assert!(app.replace_bells(read));
+        assert!(app.pending_bells.contains(&live));
+        assert!(app.pending_bells.contains(&fresh));
+        assert!(!app.pending_bells.contains(&dead));
+        let NodeKey::Window { window_id, .. } = key else {
+            panic!("selected a window");
+        };
+        assert_eq!(server.display(&window_id, "#{window_name}"), "kept-window");
+    }
+
+    fn menu_message(app: &PickerApp) -> String {
+        match &app.mode {
+            Mode::HookMenu { message, .. } => message.clone(),
+            other => panic!("expected the hook menu, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hook_menu_calls_shared_functions_and_a_failure_stays_open() {
+        let server = Server::new();
+        let _guard = guard(&server);
+        hooks::install_hooks(server.socket()).expect("install hooks");
+        let mut app = started_app(&server);
+        app.current_index = 2;
+        app.scroll_offset = 0;
+        let _ = app.rendered();
+        let key = app.selected_key();
+        let scroll = app.scroll_offset;
+        press(&mut app, "m");
+        press(&mut app, "j");
+        press(&mut app, "enter");
+        assert_eq!(
+            menu_message(&app),
+            hooks::success_message(HookAction::Remove)
+        );
+        assert!(!server
+            .must(&["show-hooks", "-gw", "pane-bell"])
+            .stdout
+            .contains("[tmux-goto]"));
+        assert_eq!((app.current_index, app.scroll_offset), (2, scroll));
+        assert_eq!(app.selected_key(), key);
+        let message = menu_message(&app);
+        app.apply_mouse(
+            &Mouse {
+                button: 0,
+                column: 2,
+                row: 4,
+                released: true,
+            },
+            None,
+        );
+        assert_eq!(menu_message(&app), message);
+        app.apply_mouse(
+            &Mouse {
+                button: 65,
+                column: 1,
+                row: 1,
+                released: false,
+            },
+            None,
+        );
+        match &app.mode {
+            Mode::HookMenu { index, .. } => assert_eq!(*index, 1),
+            other => panic!("expected menu, got {other:?}"),
+        }
+        app.apply_mouse(
+            &Mouse {
+                button: 0,
+                column: 2,
+                row: 4,
+                released: false,
+            },
+            None,
+        );
+        assert_eq!(
+            menu_message(&app),
+            hooks::success_message(HookAction::Install)
+        );
+        assert!(app.is_menu());
+        assert_eq!(app.selected_key(), key);
+        assert!(matches!(press(&mut app, "esc"), Step::Continue));
+        assert!(matches!(app.mode, Mode::Normal));
+        assert_eq!((app.current_index, app.scroll_offset), (2, scroll));
+
+        press(&mut app, "/");
+        press(&mut app, "m");
+        assert_eq!(app.search_query(), "m");
+        assert!(!app.is_menu());
+        press(&mut app, "esc");
+
+        press(&mut app, "m");
+        let _ = server.tmux(&["kill-server"]);
+        press(&mut app, "i");
+        assert!(app.is_menu());
+        assert!(
+            menu_message(&app).starts_with("Failed:"),
+            "{}",
+            menu_message(&app)
+        );
+        let failed = menu_message(&app);
+        app.apply_mouse(
+            &Mouse {
+                button: 0,
+                column: 2,
+                row: 4,
+                released: true,
+            },
+            None,
+        );
+        assert_eq!(menu_message(&app), failed);
+        app.apply_mouse(
+            &Mouse {
+                button: 0,
+                column: 2,
+                row: 4,
+                released: false,
+            },
+            None,
+        );
+        assert!(app.is_menu());
+        assert!(menu_message(&app).starts_with("Failed:"));
+        assert!(matches!(press(&mut app, "esc"), Step::Continue));
+        assert!(matches!(press(&mut app, "ctrl-c"), Step::Exit(0)));
+    }
+
+    struct TmpDir(PathBuf);
+
+    impl Drop for TmpDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn real_tmux() -> String {
+        let tmux = Command::new("which")
+            .arg("tmux")
+            .output()
+            .expect("which tmux");
+        assert!(tmux.status.success(), "which tmux");
+        String::from_utf8(tmux.stdout).unwrap().trim().to_string()
+    }
+
+    fn script_dir(script: &str) -> TmpDir {
+        let dir = std::env::temp_dir().join(format!(
+            "tmux-goto-wrap-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tmux");
+        fs::write(&path, script).unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&path, permissions).unwrap();
+        TmpDir(dir)
+    }
+
+    fn count_bytes(haystack: &[u8], needle: &[u8]) -> usize {
+        haystack
+            .windows(needle.len())
+            .filter(|window| *window == needle)
+            .count()
+    }
+
+    fn assert_reaped(pid: i32) {
+        let rc = unsafe { libc::kill(pid, 0) };
+        assert_eq!(rc, -1, "child {pid} still running");
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+    }
+
+    fn wait_file(path: &Path) -> String {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Ok(text) = fs::read_to_string(path) {
+                if !text.trim().is_empty() {
+                    return text.trim().to_string();
+                }
+            }
+            if Instant::now() >= deadline {
+                panic!("timed out waiting for {}", path.display());
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    const WINDOW_HOOKS: [&str; 3] = ["pane-bell", "pane-exited", "window-pane-changed"];
+    const SESSION_HOOKS: [&str; 7] = [
+        "session-window-changed",
+        "client-session-changed",
+        "client-attached",
+        "after-set-hook",
+        "client-focus-in",
+        "client-focus-out",
+        "client-detached",
+    ];
+
+    fn assert_hooks_installed(server: &Server) {
+        for hook in WINDOW_HOOKS {
+            let text = server.must(&["show-hooks", "-gw", hook]).stdout;
+            assert_eq!(text.matches("[tmux-goto]").count(), 1, "{hook}\n{text}");
+        }
+        for hook in SESSION_HOOKS {
+            let text = server.must(&["show-hooks", "-g", hook]).stdout;
+            assert_eq!(text.matches("[tmux-goto]").count(), 1, "{hook}\n{text}");
+        }
+    }
+
+    fn assert_hooks_absent(server: &Server) {
+        for hook in WINDOW_HOOKS {
+            let text = server.must(&["show-hooks", "-gw", hook]).stdout;
+            assert!(!text.contains("[tmux-goto]"), "{hook}\n{text}");
+        }
+        for hook in SESSION_HOOKS {
+            let text = server.must(&["show-hooks", "-g", hook]).stdout;
+            assert!(!text.contains("[tmux-goto]"), "{hook}\n{text}");
+        }
+    }
+
+    #[test]
+    fn pty_rename_edits_saves_and_a_failed_save_stays_open() {
+        let server = Server::new();
+        let pane = server.display("alpha:0", "#{pane_id}");
+        server.must(&["set-option", "-g", "@goto-pane-name-option", "@task"]);
+        server.must(&["set-option", "-p", "-t", &pane, "@task", "initial"]);
+        let (client, tty, caller, session, window) = attach(&server);
+        let mut picker = launch_for(&server, &tty, &session, &window, &caller);
+        picker.wait_text("j/k: row", Duration::from_secs(5));
+        picker.wait_text("@initial", Duration::from_secs(2));
+        picker.write(b"kk");
+        picker.wait_text("Location: alpha:", Duration::from_secs(2));
+        picker.write(b"r");
+        picker.wait_text("Session name:", Duration::from_secs(2));
+        picker.write(b"\x15\r");
+        let failed = picker.wait_text("empty", Duration::from_secs(2));
+        assert!(picker.try_finished().is_none(), "failed save exited");
+        assert!(last_frame(&failed).contains("Session name:"), "{failed}");
+        let _ = leave_with_escape(&mut picker, "j/k: row");
+        assert_eq!(session_name(&server, &session), "alpha");
+        picker.write(b"jjr");
+        let opened = picker.wait_frame("Pane option @task:", Duration::from_secs(2));
+        assert!(
+            last_frame(&opened).contains("initial"),
+            "rename did not select the current pane name"
+        );
+        picker.write("이름 #{pid} ' \" ;".as_bytes());
+        picker.wait_text("이름 #{pid} ' \" ;", Duration::from_secs(2));
+        picker.write(b"\x1b[D\x7f\x1b[C");
+        picker.wait_text("이름 #{pid} ' \";", Duration::from_secs(2));
+        picker.write(b"\r");
+        picker.wait_frame("j/k: row", Duration::from_secs(5));
+        assert_eq!(
+            server
+                .must(&["show-options", "-pqv", "-t", &pane, "@task"])
+                .stdout,
+            "이름 #{pid} ' \";\n"
+        );
+        picker.write(b"r");
+        picker.wait_frame("Pane option @task:", Duration::from_secs(2));
+        picker.write(b"cancelled");
+        let restored = leave_with_escape(&mut picker, "j/k: row");
+        assert!(!last_frame(&restored).contains("Pane option @task"));
+        picker.write(b"/");
+        picker.write("이름".as_bytes());
+        picker.wait_text("/ 이름", Duration::from_secs(2));
+        let _ = leave_with_escape(&mut picker, "j/k: row");
+        picker.write(b"q");
+        let (code, _, err) = picker.finish();
+        assert_eq!(code, 0, "{err}");
+        assert!(
+            !err.contains("Goto hooks"),
+            "picker printed a hook line: {err}"
+        );
+        assert_eq!(
+            server
+                .must(&["show-options", "-pqv", "-t", &pane, "@task"])
+                .stdout,
+            "이름 #{pid} ' \";\n"
+        );
+        drop(client);
+    }
+
+    #[test]
+    fn pty_failed_refresh_keeps_the_previous_screen() {
+        let server = Server::new();
+        let session = server.display("alpha:", "#{session_id}");
+        let count = server.root().join("list-count");
+        let wrapper = script_dir(&format!(
+            r#"#!/bin/sh
+PATH="/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+export PATH
+joined="$*"
+case "$joined" in
+  *list-panes*)
+    n=0
+    if [ -f "{count}" ]; then
+      n=$(cat "{count}")
+    fi
+    n=$((n + 1))
+    echo "$n" > "{count}"
+    if [ "$n" -ge 2 ]; then
+      echo "refresh failed" >&2
+      exit 1
+    fi
+    ;;
+esac
+exec "{real}" "$@"
+"#,
+            count = count.display(),
+            real = real_tmux(),
+        ));
+        let (client, tty, caller, _, window) = attach(&server);
+        let mut picker =
+            OwnedPicker::launch(&server, &tty, &session, &window, &caller, Some(&wrapper.0));
+        picker.wait_text("j/k: row", Duration::from_secs(8));
+        let root = server.root().to_str().unwrap().to_string();
+        server.must(&[
+            "new-session",
+            "-d",
+            "-s",
+            "gamma",
+            "-c",
+            &root,
+            "--",
+            "sleep",
+            "300",
+        ]);
+        picker.write(b"kkr");
+        picker.wait_text("Session name:", Duration::from_secs(2));
+        picker.write(b"zeta\r");
+        let failed = picker.wait_text("Name saved; could not refresh:", Duration::from_secs(5));
+        assert!(picker.try_finished().is_none(), "failed refresh exited");
+        let frame = last_frame(&failed);
+        assert!(frame.contains("alpha"), "{frame}");
+        assert!(frame.contains("Name saved; could not refresh:"), "{frame}");
+        assert!(!frame.contains("gamma"), "{frame}");
+        assert!(!frame.contains("zeta"), "{frame}");
+        assert_eq!(session_name(&server, &session), "zeta");
+        assert!(server
+            .must(&["list-sessions", "-F", "#{session_name}"])
+            .stdout
+            .contains("gamma"));
+        picker.write(b"q");
+        let (code, _, err) = picker.finish();
+        assert_eq!(code, 0, "{err}");
+        drop(client);
+    }
+
+    #[test]
+    fn pty_menu_removes_reinstalls_and_keeps_other_hooks() {
+        let server = Server::new();
+        let pane = server.display("alpha:0", "#{pane_id}");
+        hooks::install_hooks(server.socket()).expect("install hooks");
+        server.must(&[
+            "set-hook",
+            "-g",
+            "pane-bell[user]",
+            "set-option -s @user-bell kept",
+        ]);
+        server.must(&[
+            "set-hook",
+            "-p",
+            "-t",
+            &pane,
+            "pane-exited[user]",
+            "display-message user-pane",
+        ]);
+        server.must(&[
+            "bind-key",
+            "-T",
+            "prefix",
+            "g",
+            "display-message",
+            "kept-key",
+        ]);
+        server.must(&[
+            "bind-key",
+            "-T",
+            "prefix",
+            "Tab",
+            "display-message",
+            "picker-binding",
+        ]);
+        let keys = server.must(&["list-keys", "-T", "prefix"]).stdout;
+        assert!(keys.contains("picker-binding"), "{keys}");
+        let (client, tty, caller, session, window) = attach(&server);
+        let caller_index = pane_index(&server, &caller);
+        let mut picker = launch_for(&server, &tty, &session, &window, &caller);
+        picker.wait_text(
+            &format!("Location: alpha:0.{caller_index}"),
+            Duration::from_secs(5),
+        );
+        picker.write(b"m");
+        picker.wait_text("Goto Hooks (this server)", Duration::from_secs(2));
+        picker.write(b"r");
+        let removed = picker.wait_text(
+            "Goto hooks removed on this server.",
+            Duration::from_secs(10),
+        );
+        assert!(picker.try_finished().is_none(), "menu remove exited");
+        assert!(
+            !removed.contains("\nGoto hooks removed on this server.\n"),
+            "success line was printed outside the frame"
+        );
+        assert_hooks_absent(&server);
+        assert!(server
+            .must(&["show-hooks", "-g", "pane-bell"])
+            .stdout
+            .contains("[user]"));
+        let local = server
+            .must(&["show-hooks", "-p", "-t", &pane, "pane-exited"])
+            .stdout;
+        assert!(local.contains("user-pane"), "{local}");
+        assert!(!local.contains("[tmux-goto]"), "{local}");
+        assert_eq!(server.must(&["list-keys", "-T", "prefix"]).stdout, keys);
+        let returned = leave_with_escape(&mut picker, "j/k: row");
+        let frame = last_frame(&returned);
+        assert!(
+            frame.contains(&format!("Location: alpha:0.{caller_index}")),
+            "{frame}"
+        );
+        assert!(!frame.contains("Goto Hooks"));
+        picker.write(b"mi");
+        picker.wait_frame(
+            "Goto hooks installed on this server.",
+            Duration::from_secs(10),
+        );
+        assert_hooks_installed(&server);
+        assert_eq!(server.must(&["list-keys", "-T", "prefix"]).stdout, keys);
+        let _ = leave_with_escape(&mut picker, "j/k: row");
+        picker.write(b"m");
+        picker.wait_frame("Goto Hooks (this server)", Duration::from_secs(2));
+        picker.write(b"\x1b[<65;1;1M");
+        thread::sleep(Duration::from_millis(200));
+        assert_hooks_installed(&server);
+        picker.write(b"\x1b[<0;2;5M");
+        picker.wait_frame(
+            "Goto hooks removed on this server.",
+            Duration::from_secs(10),
+        );
+        assert_hooks_absent(&server);
+        picker.write(b"\x1b[<0;2;5m");
+        thread::sleep(Duration::from_millis(200));
+        assert_hooks_absent(&server);
+        assert!(picker.try_finished().is_none(), "mouse release exited");
+        let _ = leave_with_escape(&mut picker, "j/k: row");
+        picker.write(b"q");
+        let (code, text, err) = picker.finish();
+        assert_eq!(code, 0, "{err}\n{text}");
+        assert!(!err.contains("Goto hooks"), "{err}");
+        assert_eq!(server.must(&["list-keys", "-T", "prefix"]).stdout, keys);
+        drop(client);
+    }
+
+    #[test]
+    fn pty_queued_input_follows_a_delayed_save_and_menu() {
+        let server = Server::new();
+        server.must(&[
+            "split-window",
+            "-t",
+            "alpha:0",
+            "-d",
+            "-h",
+            "--",
+            "sleep",
+            "601",
+        ]);
+        let stamp = server.root().join("mutation-started");
+        let wrapper = script_dir(&format!(
+            r#"#!/bin/sh
+PATH="/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+export PATH
+joined="$*"
+case "$joined" in
+  *rename-session*)
+    echo start > "{stamp}"
+    sleep 0.7
+    ;;
+  *set-hook*)
+    if [ ! -f "{stamp}" ]; then
+      echo start > "{stamp}"
+      sleep 0.7
+    fi
+    ;;
+esac
+exec "{real}" "$@"
+"#,
+            stamp = stamp.display(),
+            real = real_tmux(),
+        ));
+        let (client, tty, caller, session, window) = attach(&server);
+        let caller_index = pane_index(&server, &caller);
+        let other = other_pane(&server, &window, &caller);
+        let other_index = pane_index(&server, &other);
+        assert_ne!(caller_index, other_index);
+        let mut picker =
+            OwnedPicker::launch(&server, &tty, &session, &window, &caller, Some(&wrapper.0));
+        picker.wait_text(
+            &format!("Location: alpha:0.{caller_index}"),
+            Duration::from_secs(8),
+        );
+        let panes = server
+            .must(&["list-panes", "-t", &window, "-F", "#{pane_index}"])
+            .stdout;
+        let mut steps = 1usize;
+        let mut found = false;
+        for line in panes.lines() {
+            steps += 1;
+            if line.trim() == other_index {
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "other pane {other_index} not listed:\n{panes}");
+        picker.write(b"kkr");
+        picker.wait_text("Session name:", Duration::from_secs(2));
+        picker.write(b"queued");
+        picker.write(b"\r");
+        wait_file(&stamp);
+        let mut queued_keys = vec![b'j'; steps];
+        queued_keys.push(b'q');
+        picker.write(&queued_keys);
+        let (code, text, err) = picker.finish();
+        assert_eq!(code, 0, "{err}\n{text}");
+        assert!(
+            text.contains(&format!("Location: queued:0.{other_index}")),
+            "queued j did not move after the save\n{}",
+            last_frame(&text)
+        );
+        assert_eq!(session_name(&server, &session), "queued");
+        drop(client);
+
+        let _ = fs::remove_file(&stamp);
+        let mut client = server.pty(&["attach", "-t", &session]);
+        let (tty, caller) = client.wait_for_client(&server);
+        let mut picker =
+            OwnedPicker::launch(&server, &tty, &session, &window, &caller, Some(&wrapper.0));
+        picker.wait_text("j/k: row", Duration::from_secs(8));
+        picker.write(b"m");
+        picker.wait_text("Goto Hooks (this server)", Duration::from_secs(2));
+        picker.write(b"i");
+        wait_file(&stamp);
+        picker.write(b"qm");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let text = picker.text();
+            if let Some(success) = text.find("Goto hooks installed on this server.") {
+                let after = &text[success..];
+                if let Some(list_at) = after.find("j/k: row") {
+                    if after[list_at..].contains("Goto Hooks (this server)")
+                        && picker.try_finished().is_none()
+                    {
+                        break;
+                    }
+                }
+            }
+            if Instant::now() >= deadline {
+                panic!(
+                    "queued menu keys were not applied in order\nfinished={:?}\n{}",
+                    picker.try_finished(),
+                    last_frame(&picker.text())
+                );
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_hooks_installed(&server);
+        let _ = leave_with_escape(&mut picker, "j/k: row");
+        picker.write(b"q");
+        let (code, _, err) = picker.finish();
+        assert_eq!(code, 0, "{err}");
+        drop(client);
+    }
+
+    #[test]
+    fn cancel_during_rename_reaps_the_child_before_exit() {
+        for kind in ["ctrl-c", "eof", "signal"] {
+            cancel_rename(kind);
+        }
+    }
+
+    fn cancel_rename(kind: &str) {
+        let server = Server::new();
+        let pid_file = server.root().join(format!("rename-child-{kind}"));
+        let wrapper = script_dir(&format!(
+            r#"#!/bin/sh
+PATH="/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+export PATH
+joined="$*"
+case "$joined" in
+  *rename-session*)
+    trap '' TERM
+    echo $$ > "{pid}"
+    while :; do
+      :
+    done
+    ;;
+esac
+exec "{real}" "$@"
+"#,
+            pid = pid_file.display(),
+            real = real_tmux(),
+        ));
+        let (client, tty, caller, session, window) = attach(&server);
+        let mut picker =
+            OwnedPicker::launch(&server, &tty, &session, &window, &caller, Some(&wrapper.0));
+        picker.wait_text("j/k: row", Duration::from_secs(8));
+        picker.write(b"kkr");
+        picker.wait_text("Session name:", Duration::from_secs(2));
+        picker.write(b"\r");
+        let child_pid: i32 = wait_file(&pid_file).parse().expect("child pid");
+        let started = Instant::now();
+        match kind {
+            "ctrl-c" => picker.write(b"\x03"),
+            "eof" => picker.close_input(),
+            "signal" => {
+                assert_eq!(
+                    unsafe { libc::kill(picker.child.id() as i32, libc::SIGTERM) },
+                    0
+                );
+            }
+            other => panic!("unknown cancel {other}"),
+        }
+        let (code, text, err) = picker.finish();
+        let elapsed = started.elapsed();
+        assert_eq!(code, 0, "{kind}: {err}\n{text}");
+        assert!(
+            elapsed >= Duration::from_millis(200),
+            "{kind} exited before the child was forced: {elapsed:?}"
+        );
+        assert!(elapsed < Duration::from_secs(5), "{kind} hung: {elapsed:?}");
+        assert_reaped(child_pid);
+        assert_eq!(session_name(&server, &session), "alpha");
+        if kind != "eof" {
+            assert_eq!(
+                count_bytes(text.as_bytes(), b"\x1b[?1049h"),
+                1,
+                "{kind} enter sequence\n{text}"
+            );
+            assert_eq!(
+                count_bytes(text.as_bytes(), b"\x1b[?1049l"),
+                1,
+                "{kind} restore sequence\n{text}"
+            );
+        }
+        drop(client);
+    }
+
+    /// A runner failure restores the terminal and must end the picker. A
+    /// finished tmux command with a non-zero status stays on screen.
+    #[test]
+    fn pty_runner_utf8_exits_and_command_failure_stays_open() {
+        for kind in ["rename", "menu"] {
+            runner_utf8_exits(kind);
+        }
+        command_failure_stays_open("rename");
+        command_failure_stays_open("menu");
+    }
+
+    fn mutation_wrapper(pattern: &str, body: &str) -> TmpDir {
+        script_dir(&format!(
+            r#"#!/bin/sh
+joined="$*"
+case "$joined" in
+  {pattern})
+    {body}
+    ;;
+esac
+exec "{real}" "$@"
+"#,
+            pattern = pattern,
+            body = body,
+            real = real_tmux(),
+        ))
+    }
+
+    fn runner_utf8_exits(kind: &str) {
+        let server = Server::new();
+        let pattern = mutation_pattern(kind);
+        let wrapper = mutation_wrapper(&pattern, "printf '\\377'\n    exit 0");
+        let (client, tty, caller, session, window) = attach(&server);
+        let mut picker =
+            OwnedPicker::launch(&server, &tty, &session, &window, &caller, Some(&wrapper.0));
+        picker.wait_text("j/k: row", Duration::from_secs(8));
+        picker.write(mutation_keys(kind));
+        let (code, text, err) = picker.finish();
+        assert_eq!(code, 1, "{kind}: {err}\n{text}");
+        assert!(
+            err.contains("tmux-goto: ") && err.contains("not valid UTF-8"),
+            "{kind} stderr: {err}"
+        );
+        assert!(
+            !text.contains("not valid UTF-8"),
+            "{kind} painted the runner failure\n{text}"
+        );
+        assert_eq!(
+            count_bytes(text.as_bytes(), b"\x1b[?1049h"),
+            1,
+            "{kind} enter sequence\n{text}"
+        );
+        assert_eq!(
+            count_bytes(text.as_bytes(), b"\x1b[?1049l"),
+            1,
+            "{kind} restore sequence\n{text}"
+        );
+        drop(client);
+    }
+
+    fn command_failure_stays_open(kind: &str) {
+        let server = Server::new();
+        let pattern = mutation_pattern(kind);
+        let wrapper = mutation_wrapper(&pattern, "echo 'target unavailable' >&2\n    exit 1");
+        let (client, tty, caller, session, window) = attach(&server);
+        let mut picker =
+            OwnedPicker::launch(&server, &tty, &session, &window, &caller, Some(&wrapper.0));
+        picker.wait_text("j/k: row", Duration::from_secs(8));
+        let keys = mutation_keys(kind);
+        picker.write(&keys[..keys.len() - 1]);
+        let failed = picker.wait_frame("target unavailable", Duration::from_secs(5));
+        assert!(
+            picker.try_finished().is_none(),
+            "{kind} command failure exited"
+        );
+        let frame = last_frame(&failed);
+        assert!(frame.contains("target unavailable"), "{frame}");
+        assert_eq!(
+            count_bytes(failed.as_bytes(), b"\x1b[?1049l"),
+            0,
+            "{failed}"
+        );
+        match kind {
+            "rename" => {
+                assert!(frame.contains("j/k: row"), "{frame}");
+                assert!(!frame.contains("Session name:"), "{frame}");
+                assert!(frame.contains("alpha"), "{frame}");
+            }
+            "menu" => {
+                assert!(frame.contains("Goto Hooks (this server)"), "{frame}");
+                assert!(frame.contains("Failed:"), "{frame}");
+                let _ = leave_with_escape(&mut picker, "j/k: row");
+            }
+            other => panic!("unknown mutation {other}"),
+        }
+        picker.write(b"q");
+        let (code, text, err) = picker.finish();
+        assert_eq!(code, 0, "{kind}: {err}\n{text}");
+        assert_eq!(
+            count_bytes(text.as_bytes(), b"\x1b[?1049l"),
+            1,
+            "{kind} restore sequence\n{text}"
+        );
+        drop(client);
+    }
+
+    fn mutation_pattern(kind: &str) -> String {
+        match kind {
+            "rename" => "*'#{session_name}'*".to_string(),
+            "menu" => "*set-hook*".to_string(),
+            other => panic!("unknown mutation {other}"),
+        }
+    }
+
+    fn mutation_keys(kind: &str) -> &'static [u8] {
+        match kind {
+            // The trailing q would quit or close a menu if the picker kept reading.
+            "rename" => b"kkrq",
+            "menu" => b"miq",
+            other => panic!("unknown mutation {other}"),
+        }
     }
 }
