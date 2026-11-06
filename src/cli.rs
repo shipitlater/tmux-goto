@@ -1,9 +1,10 @@
-//! `install`, `finish-install`, and `open`.
+//! `install`, `finish-install`, `open`, and `sound`.
 //!
 //! `install` failure exits 1. `finish-install` failure prints English on
 //! stderr and exits 0, so a background `run-shell` does not open view mode.
 //! `open` exits 2 unless it has no arguments or exactly four. Success writes
-//! no stdout. Hook success lines stay on the hooks command.
+//! no stdout. Hook success lines stay on the hooks command. `sound` failure
+//! exits 1 with an English diagnostic and writes no stdout.
 
 use std::io::ErrorKind;
 use std::path::Path;
@@ -16,6 +17,9 @@ use crate::tmux::{self, Error};
 /// and hooks commands to the caller.
 pub fn run_if_server(args: &[String]) -> Option<i32> {
     let command = args.first()?.as_str();
+    if command == "sound" {
+        return Some(crate::sound::run(&args[1..]));
+    }
     if !matches!(command, "install" | "finish-install" | "open") {
         return None;
     }
