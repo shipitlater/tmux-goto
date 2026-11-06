@@ -928,6 +928,7 @@ fn is_shell_whitespace(ch: char) -> bool {
 #[cfg(test)]
 pub(crate) mod harness {
     use std::cell::Cell;
+    use std::ffi::OsStr;
     use std::fs::{self, File};
     use std::io::{Read, Write};
     use std::os::fd::{AsRawFd, OwnedFd};
@@ -1035,19 +1036,8 @@ pub(crate) mod harness {
         }
 
         pub(crate) fn with_socket_name(name: &str) -> Self {
-            let lock = acquire_lock();
-            let dir = unique_dir();
-            let sock = dir.join(name);
-            if let Some(parent) = sock.parent() {
-                fs::create_dir_all(parent).unwrap();
-            }
-            let dir_text = dir.to_str().expect("temp dir is utf-8").to_string();
-            let server = Self {
-                dir,
-                sock,
-                env: EnvGuard::isolate(Path::new(&dir_text)),
-                _lock: lock,
-            };
+            let server = Self::create(name);
+            let dir_text = server.dir.to_str().expect("temp dir is utf-8").to_string();
             let started = server.tmux(&[
                 "-f",
                 "/dev/null",
@@ -1067,6 +1057,42 @@ pub(crate) mod harness {
                 started.stdout, started.stderr
             );
             server
+        }
+
+        /// A live server with `exit-empty off` and no session yet.
+        pub(crate) fn empty() -> Self {
+            let server = Self::create("tmux.sock");
+            let conf = server.dir.join("empty.conf");
+            fs::write(&conf, "set-option -s exit-empty off\n").unwrap();
+            let conf = conf.to_str().expect("config path").to_string();
+            let started = server.tmux(&["-f", &conf, "start-server"]);
+            assert_eq!(
+                started.code, 0,
+                "failed to start an empty tmux server\nstdout={}\nstderr={}",
+                started.stdout, started.stderr
+            );
+            server
+        }
+
+        /// Socket directory and environment only. The caller starts tmux.
+        pub(crate) fn prepare(name: &str) -> Self {
+            Self::create(name)
+        }
+
+        fn create(name: &str) -> Self {
+            let lock = acquire_lock();
+            let dir = unique_dir();
+            let sock = dir.join(name);
+            if let Some(parent) = sock.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            let dir_text = dir.to_str().expect("temp dir is utf-8").to_string();
+            Self {
+                dir,
+                sock,
+                env: EnvGuard::isolate(Path::new(&dir_text)),
+                _lock: lock,
+            }
         }
 
         pub(crate) fn socket(&self) -> &str {
@@ -1119,6 +1145,113 @@ pub(crate) mod harness {
         pub(crate) fn pty(&self, args: &[&str]) -> PtyClient {
             PtyClient::spawn(self.socket(), &self.dir, args)
         }
+
+        /// Run `tmux-goto` as this server would, with `TMUX` set to `socket,pid,0`.
+        pub(crate) fn goto(&self, args: &[&str]) -> CommandOutput {
+            self.run_binary(&debug_binary(), args, &self.server_pid(), None)
+        }
+
+        pub(crate) fn run_binary(
+            &self,
+            binary: &Path,
+            args: &[&str],
+            pid: &str,
+            path: Option<&OsStr>,
+        ) -> CommandOutput {
+            let mut command = Command::new(binary);
+            command
+                .args(args)
+                .env("TMUX", format!("{},{pid},0", self.socket()))
+                .env_remove("TMUX_PANE")
+                .env("TMUX_TMPDIR", &self.dir)
+                .stdin(Stdio::null());
+            if let Some(path) = path {
+                command.env("PATH", path);
+            }
+            let output = command
+                .output()
+                .unwrap_or_else(|err| panic!("spawn {} failed: {err}", binary.display()));
+            CommandOutput {
+                code: crate::tmux::exit_code(&output.status),
+                stdout: String::from_utf8(output.stdout).expect("tmux-goto stdout is utf-8"),
+                stderr: String::from_utf8(output.stderr).expect("tmux-goto stderr is utf-8"),
+            }
+        }
+
+        pub(crate) fn key_command(&self, key: &str) -> String {
+            self.tmux(&["list-keys", "-T", "prefix", "-F", "#{key_command}", key])
+                .stdout
+        }
+
+        pub(crate) fn capture_until(&self, pane: &str, needle: &str) -> String {
+            let mut found = String::new();
+            wait_until(
+                || {},
+                || {
+                    let text = self.tmux(&["capture-pane", "-p", "-t", pane]).stdout;
+                    if text.contains(needle) {
+                        found = text.clone();
+                        true
+                    } else {
+                        false
+                    }
+                },
+                || self.tmux(&["capture-pane", "-p", "-t", pane]).stdout,
+            );
+            found
+        }
+
+        pub(crate) fn wait_modal(&self) -> String {
+            let mut found = String::new();
+            wait_until(
+                || {},
+                || {
+                    let panes = modal_panes(self);
+                    if panes.len() == 1 {
+                        found = panes[0].clone();
+                        true
+                    } else {
+                        false
+                    }
+                },
+                || format!("modals: {:?}", modal_panes(self)),
+            );
+            found
+        }
+    }
+
+    fn modal_panes(server: &Server) -> Vec<String> {
+        server
+            .tmux(&["list-panes", "-a", "-F", "#{pane_id} #{pane_modal_flag}"])
+            .stdout
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split_whitespace();
+                let id = parts.next()?;
+                let flag = parts.next()?;
+                if flag == "1" {
+                    Some(id.to_string())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// `target/debug/tmux-goto` next to the test harness.
+    pub(crate) fn debug_binary() -> PathBuf {
+        let mut path = std::env::current_exe().expect("test executable");
+        path.pop();
+        if path.file_name().and_then(|name| name.to_str()) == Some("deps") {
+            path.pop();
+        }
+        path.push("tmux-goto");
+        assert!(
+            path.is_file(),
+            "missing tmux-goto binary at {}",
+            path.display()
+        );
+        path
     }
 
     const F_GETFL: i32 = 3;

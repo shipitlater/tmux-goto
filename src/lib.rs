@@ -1,7 +1,10 @@
 pub mod bell;
+pub mod cli;
 pub mod config;
 pub mod focus;
 pub mod hooks;
+pub mod install;
+pub mod launcher;
 pub mod text;
 pub mod tmux;
 pub mod tree;

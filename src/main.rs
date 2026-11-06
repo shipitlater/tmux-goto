@@ -2,6 +2,7 @@ use std::env;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
+use tmux_goto::cli;
 use tmux_goto::hooks::{self, HookAction};
 use tmux_goto::tmux;
 use tmux_goto::ui::app::{self, PickerArgs};
@@ -21,6 +22,9 @@ fn main() -> ExitCode {
     }
     if args.first().map(String::as_str) == Some("hooks") {
         return hooks_main(&args[1..]);
+    }
+    if let Some(code) = cli::run_if_server(&args) {
+        return ExitCode::from(code as u8);
     }
     match parse_picker(&args) {
         Ok(picker) => ExitCode::from(app::run(picker) as u8),
