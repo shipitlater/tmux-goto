@@ -76,3 +76,8 @@ Thumbs.db
 # Rust build output and the placed runtime binary
 /target/
 /bin/tmux-goto
+
+# Placement lock and in-progress candidates (scripts/place-binary.sh)
+/.tmux-goto-place.lock
+/.tmux-goto-place.reclaim.*
+/bin/.placing-*
