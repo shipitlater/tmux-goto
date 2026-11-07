@@ -1428,6 +1428,45 @@ pub(crate) mod harness {
         }
 
         pub(crate) fn drain(&mut self) {
+            self.drain_ready();
+        }
+
+        #[cfg(target_os = "macos")]
+        fn drain_ready(&mut self) {
+            // A macOS pty master can ignore O_NONBLOCK and block a bare read.
+            let fd = self.master.as_raw_fd();
+            let mut buf = [0u8; 8192];
+            loop {
+                let mut read_set: libc::fd_set = unsafe { std::mem::zeroed() };
+                unsafe {
+                    libc::FD_ZERO(&mut read_set);
+                    libc::FD_SET(fd, &mut read_set);
+                }
+                let mut timeout = libc::timeval {
+                    tv_sec: 0,
+                    tv_usec: 0,
+                };
+                let rc = unsafe {
+                    libc::select(
+                        fd + 1,
+                        &mut read_set,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        &mut timeout,
+                    )
+                };
+                if rc <= 0 {
+                    return;
+                }
+                match self.master.read(&mut buf) {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+            }
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        fn drain_ready(&mut self) {
             let mut buf = [0u8; 8192];
             loop {
                 match self.master.read(&mut buf) {
@@ -1498,7 +1537,7 @@ pub(crate) mod harness {
         mut ready: impl FnMut() -> bool,
         detail: impl Fn() -> String,
     ) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             drain();
             if ready() {

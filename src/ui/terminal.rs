@@ -408,7 +408,13 @@ impl State {
         self.write_bytes(RESTORE_SEQUENCE);
         if let Some(saved) = self.saved_termios.take() {
             unsafe {
-                libc::tcsetattr(self.stdin, libc::TCSAFLUSH, &saved);
+                let restored = libc::tcsetattr(self.stdin, libc::TCSAFLUSH, &saved);
+                // stdin and stdout may be different descriptors. When stdin no
+                // longer accepts the saved mode, the surviving stdout fd is
+                // the terminal that must leave raw mode.
+                if restored != 0 && self.stdout != self.stdin {
+                    libc::tcsetattr(self.stdout, libc::TCSAFLUSH, &saved);
+                }
             }
         }
         if let Some(flags) = self.saved_flags.take() {
@@ -1248,6 +1254,28 @@ mod tests {
         }
 
         fn read_master(&self) -> Vec<u8> {
+            // The reader polls the master. A sequence written immediately
+            // before this snapshot can still be sitting in the kernel buffer,
+            // so wait until one poll has observed a stable capture.
+            let mut seen = self.captured();
+            let mut stable = 0;
+            for _ in 0..8 {
+                thread::sleep(Duration::from_millis(15));
+                let next = self.captured();
+                if next == seen {
+                    stable += 1;
+                    if stable == 2 {
+                        return next;
+                    }
+                } else {
+                    stable = 0;
+                    seen = next;
+                }
+            }
+            seen
+        }
+
+        fn captured(&self) -> Vec<u8> {
             self.output
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
@@ -1271,44 +1299,33 @@ mod tests {
         close_master: Arc<AtomicBool>,
     ) {
         let mut buf = [0u8; 4096];
+        // Keep the master open until the test drops the pty. Closing it on a
+        // Linux EIO or a select error makes tcgetattr on the slave fail.
         while !close_master.load(AtomicOrdering::SeqCst) {
-            let mut read_set: libc::fd_set = unsafe { std::mem::zeroed() };
-            unsafe {
-                libc::FD_ZERO(&mut read_set);
-                libc::FD_SET(fd, &mut read_set);
-            }
-            let mut tv = libc::timeval {
-                tv_sec: 0,
-                tv_usec: 20_000,
+            let mut pollfd = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
             };
-            let rc = unsafe {
-                libc::select(
-                    fd + 1,
-                    &mut read_set,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    &mut tv,
-                )
-            };
-            if rc < 0 {
-                let err = io::Error::last_os_error();
-                if err.kind() == io::ErrorKind::Interrupted {
+            let rc = unsafe { libc::poll(&mut pollfd, 1, 20) };
+            if rc <= 0 {
+                if rc < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                     continue;
                 }
-                break;
-            }
-            if rc == 0 {
                 continue;
             }
             let mut captured = output.lock().unwrap_or_else(|err| err.into_inner());
-            loop {
+            let idle = loop {
                 match master.read(&mut buf) {
-                    Ok(0) => return,
+                    Ok(0) => break true,
                     Ok(n) => captured.extend_from_slice(&buf[..n]),
                     Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(_) => return,
+                    Err(_) => break true,
                 }
+            };
+            drop(captured);
+            if idle {
+                thread::sleep(Duration::from_millis(5));
             }
         }
     }
@@ -1349,7 +1366,18 @@ mod tests {
     }
 
     fn termios_of(fd: RawFd) -> libc::termios {
-        read_termios(fd).unwrap()
+        let mut last = io::Error::from_raw_os_error(libc::EIO);
+        for _ in 0..20 {
+            match read_termios(fd) {
+                Ok(termios) => return termios,
+                Err(err) if err.raw_os_error() == Some(libc::EIO) => {
+                    last = err;
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(err) => panic!("tcgetattr: {err}"),
+            }
+        }
+        panic!("tcgetattr: {last}");
     }
 
     fn same_termios(left: &libc::termios, right: &libc::termios) -> bool {
@@ -1417,14 +1445,19 @@ mod tests {
     }
 
     fn wait_for_file(path: &Path) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while !path.exists() {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if std::fs::read_to_string(path)
+                .ok()
+                .is_some_and(|text| !text.trim().is_empty())
+            {
+                return true;
+            }
             if Instant::now() >= deadline {
                 return false;
             }
             thread::sleep(Duration::from_millis(5));
         }
-        true
     }
 
     fn assert_reaped(pid: i32) {
@@ -1563,51 +1596,86 @@ mod tests {
         let ready = dir.path().join("ready");
         let pty = PtyPair::open();
         let before = termios_of(pty.slave_fd());
-        let mut terminal = Terminal::from_fds(pty.slave_fd(), pty.slave_fd());
+        // EOF keeps this slave open and leaves the master in place. Closing
+        // the master delivers EOF, and Linux then returns EIO from tcgetattr,
+        // which is not evidence that raw mode was undone.
+        let eof_stdin = if matches!(cancel, Cancel::Eof) {
+            let fd = unsafe { libc::dup(pty.slave_fd()) };
+            assert!(fd >= 0, "dup pty slave: {}", io::Error::last_os_error());
+            Some(unsafe { OwnedFd::from_raw_fd(fd) })
+        } else {
+            None
+        };
+        let stdin = eof_stdin.as_ref().map(OwnedFd::as_raw_fd).unwrap_or(pty.slave_fd());
+        let mut terminal = Terminal::from_fds(stdin, pty.slave_fd());
         terminal.setup().unwrap();
+        // Swap stdin for a pipe only after raw mode is saved. Closing the
+        // write end is a real EOF, and the slave fd stays open so the restore
+        // can be read back. Doing this before drive avoids EBADF from select.
+        let eof_write = if matches!(cancel, Cancel::Eof) {
+            let mut pipe = [0; 2];
+            assert_eq!(
+                unsafe { libc::pipe(pipe.as_mut_ptr()) },
+                0,
+                "pipe: {}",
+                io::Error::last_os_error()
+            );
+            assert_eq!(
+                unsafe { libc::dup2(pipe[0], stdin) },
+                stdin,
+                "dup2 pipe: {}",
+                io::Error::last_os_error()
+            );
+            unsafe { libc::close(pipe[0]) };
+            assert_eq!(
+                unsafe { libc::fcntl(pipe[1], libc::F_SETFD, libc::FD_CLOEXEC) },
+                0,
+                "cloexec eof pipe: {}",
+                io::Error::last_os_error()
+            );
+            Some(pipe[1])
+        } else {
+            None
+        };
         let script = child_script(kind, &ready);
         let command = python(&script);
         let ready_for_watcher = ready.clone();
         let master_fd = pty.master_fd();
-        let (master_for_eof, watcher) = match cancel {
+        let watcher = match cancel {
             Cancel::Eof => {
-                let close_master = Arc::clone(&pty.close_master);
-                let handle = thread::spawn(move || {
+                let write_end = eof_write.expect("eof pipe");
+                thread::spawn(move || {
                     if wait_for_file(&ready_for_watcher) {
-                        close_master.store(true, AtomicOrdering::SeqCst);
+                        unsafe { libc::close(write_end) };
                     }
-                });
-                (true, handle)
+                })
             }
-            other => {
-                let handle = thread::spawn(move || {
-                    if !wait_for_file(&ready_for_watcher) {
-                        return;
+            other => thread::spawn(move || {
+                if !wait_for_file(&ready_for_watcher) {
+                    return;
+                }
+                if matches!(kind, ChildKind::Flood) {
+                    thread::sleep(Duration::from_millis(80));
+                }
+                match other {
+                    Cancel::CtrlC => {
+                        let byte = [0x03u8];
+                        unsafe {
+                            libc::write(master_fd, byte.as_ptr() as *const libc::c_void, 1);
+                        }
                     }
-                    if matches!(kind, ChildKind::Flood) {
-                        thread::sleep(Duration::from_millis(80));
+                    Cancel::Interrupt => {
+                        unsafe { libc::kill(std::process::id() as i32, libc::SIGINT) };
                     }
-                    match other {
-                        Cancel::CtrlC => {
-                            let byte = [0x03u8];
-                            unsafe {
-                                libc::write(master_fd, byte.as_ptr() as *const libc::c_void, 1);
-                            }
-                        }
-                        Cancel::Interrupt => {
-                            unsafe { libc::kill(std::process::id() as i32, libc::SIGINT) };
-                        }
-                        Cancel::Terminate => {
-                            unsafe { libc::kill(std::process::id() as i32, libc::SIGTERM) };
-                        }
-                        Cancel::Hangup => {
-                            unsafe { libc::kill(std::process::id() as i32, libc::SIGHUP) };
-                        }
-                        Cancel::Eof => {}
+                    Cancel::Terminate => {
+                        unsafe { libc::kill(std::process::id() as i32, libc::SIGTERM) };
                     }
-                });
-                (false, handle)
-            }
+                    Cancel::Hangup => {
+                        unsafe { libc::kill(std::process::id() as i32, libc::SIGHUP) };
+                    }
+                    Cancel::Eof => {}
+                }
+            }),
         };
         let started = Instant::now();
         let result = terminal.drive(command);
@@ -1619,7 +1687,13 @@ mod tests {
             "{kind:?} {cancel:?}: {err}"
         );
         assert_eq!(err.exit_code(), 0, "{kind:?} {cancel:?}");
-        assert!(same_termios(&termios_of(pty.slave_fd()), &before));
+        let now = read_termios(pty.slave_fd()).unwrap_or_else(|err| {
+            panic!("{kind:?} {cancel:?} tcgetattr on the open slave: {err}")
+        });
+        assert!(
+            same_termios(&now, &before),
+            "{kind:?} {cancel:?} did not restore termios"
+        );
         assert!(!terminal.is_raw());
         let pid = read_pid(&ready);
         assert_reaped(pid);
@@ -1634,21 +1708,21 @@ mod tests {
             "{kind:?} {cancel:?} hung for {elapsed:?}"
         );
         drop(terminal);
-        if !master_for_eof {
-            let data = pty.read_master();
-            assert_eq!(
-                count(&data, b"\x1b[?1049h"),
-                1,
-                "{kind:?} {cancel:?} {data:?}"
-            );
-            assert_eq!(
-                count(&data, b"\x1b[?1049l"),
-                1,
-                "{kind:?} {cancel:?} {data:?}"
-            );
-            assert!(contains(&data, b"\x1b[?25h"), "{kind:?} {cancel:?}");
-            assert!(contains(&data, b"\x1b[?1006l"), "{kind:?} {cancel:?}");
-        }
+        // Read the restore sequence while the master is still open.
+        let data = pty.read_master();
+        assert_eq!(
+            count(&data, b"\x1b[?1049h"),
+            1,
+            "{kind:?} {cancel:?} {data:?}"
+        );
+        assert_eq!(
+            count(&data, b"\x1b[?1049l"),
+            1,
+            "{kind:?} {cancel:?} {data:?}"
+        );
+        assert!(contains(&data, b"\x1b[?25h"), "{kind:?} {cancel:?}");
+        assert!(contains(&data, b"\x1b[?1006l"), "{kind:?} {cancel:?}");
+        drop(eof_stdin);
     }
 
     fn child_script(kind: ChildKind, ready: &Path) -> String {
@@ -1994,8 +2068,8 @@ mod tests {
         terminal.setup().unwrap();
         for _ in 0..20 {
             unsafe {
-                libc::kill(std::process::id() as i32, libc::SIGWINCH);
-                libc::kill(std::process::id() as i32, libc::SIGINT);
+                assert_eq!(libc::raise(libc::SIGWINCH), 0);
+                assert_eq!(libc::raise(libc::SIGINT), 0);
             }
         }
         let poll = terminal.poll_input(&[]).unwrap();
@@ -2024,9 +2098,11 @@ mod tests {
                 break;
             }
         }
+        // raise returns after this thread's handler has run. A process-wide
+        // kill can still be pending when the already-readable pipe wakes us.
         unsafe {
-            libc::kill(std::process::id() as i32, libc::SIGWINCH);
-            libc::kill(std::process::id() as i32, libc::SIGINT);
+            assert_eq!(libc::raise(libc::SIGWINCH), 0);
+            assert_eq!(libc::raise(libc::SIGINT), 0);
         }
         let poll = terminal.poll_input(&[]).unwrap();
         assert_eq!(poll.quit, Some(Quit::Interrupt));

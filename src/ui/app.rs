@@ -1587,6 +1587,8 @@ mod tests {
     struct OwnedPicker {
         child: std::process::Child,
         master: Option<std::fs::File>,
+        // Keep the PTY output available after the child's last slave closes.
+        _slave: OwnedFd,
         output: Arc<Mutex<Vec<u8>>>,
         stderr: Arc<Mutex<Vec<u8>>>,
         reader: Option<thread::JoinHandle<()>>,
@@ -1605,7 +1607,7 @@ mod tests {
         ) -> Self {
             let (master_fd, slave) = open_pty(40, 120);
             let stdin = Stdio::from(slave.try_clone().expect("dup slave"));
-            let stdout = Stdio::from(slave);
+            let stdout = Stdio::from(slave.try_clone().expect("dup slave"));
             let mut command = Command::new(picker_binary());
             command
                 .arg("--socket")
@@ -1637,31 +1639,11 @@ mod tests {
             let recorded = Arc::clone(&output);
             let release_master = Arc::new(AtomicBool::new(false));
             let release_reader = Arc::clone(&release_master);
-            let mut reader_fd = unsafe { std::fs::File::from_raw_fd(master_fd) };
+            let reader_fd = unsafe { std::fs::File::from_raw_fd(master_fd) };
             // master_fd was moved into reader_fd. Keep a clone for writes.
             let master = reader_fd.try_clone().expect("dup master");
             let reader = thread::spawn(move || {
-                let mut buf = [0u8; 8192];
-                loop {
-                    if release_reader.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    match reader_fd.read(&mut buf) {
-                        Ok(0) => break,
-                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                            if release_reader.load(Ordering::SeqCst) {
-                                break;
-                            }
-                            thread::sleep(Duration::from_millis(10));
-                        }
-                        Err(_) => break,
-                        Ok(n) => {
-                            if let Ok(mut saved) = recorded.lock() {
-                                saved.extend_from_slice(&buf[..n]);
-                            }
-                        }
-                    }
-                }
+                capture_picker_output(reader_fd, &recorded, &release_reader);
             });
             let errors = Arc::new(Mutex::new(Vec::new()));
             let err_saved = Arc::clone(&errors);
@@ -1682,6 +1664,7 @@ mod tests {
             Self {
                 child,
                 master: Some(master),
+                _slave: slave,
                 output,
                 stderr: errors,
                 reader: Some(reader),
@@ -1773,14 +1756,17 @@ mod tests {
                 }
             };
             let code = exit_code(&status);
-            let text = self.text();
-            let err = String::from_utf8_lossy(&self.stderr.lock().unwrap()).into_owned();
+            // Stop the reader only after it has attempted another read, so the
+            // restore sequence written just before exit is in the capture.
+            self.release_master.store(true, Ordering::SeqCst);
             if let Some(reader) = self.reader.take() {
                 let _ = reader.join();
             }
             if let Some(reader) = self.err_reader.take() {
                 let _ = reader.join();
             }
+            let text = self.text();
+            let err = String::from_utf8_lossy(&self.stderr.lock().unwrap()).into_owned();
             (code, text, err)
         }
     }
@@ -1789,6 +1775,7 @@ mod tests {
         fn drop(&mut self) {
             let _ = self.child.kill();
             let _ = self.child.wait();
+            self.release_master.store(true, Ordering::SeqCst);
             if let Some(reader) = self.reader.take() {
                 let _ = reader.join();
             }
@@ -1806,6 +1793,56 @@ mod tests {
             Some(signal) => -signal,
             None => 1,
         }
+    }
+
+    fn capture_picker_output(
+        mut reader_fd: std::fs::File,
+        recorded: &Mutex<Vec<u8>>,
+        release_reader: &AtomicBool,
+    ) {
+        let mut buf = [0u8; 8192];
+        loop {
+            // Observe release before reading. An idle read from before the
+            // child exited must not discard its final buffered output.
+            let released = release_reader.load(Ordering::SeqCst);
+            let idle = match reader_fd.read(&mut buf) {
+                Ok(0) => true,
+                Ok(n) => {
+                    recorded.lock().unwrap().extend_from_slice(&buf[..n]);
+                    false
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                // Linux returns EIO while a PTY slave is closed. Both EOF and
+                // EIO can also be transient before the child starts writing.
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::WouldBlock
+                        || err.raw_os_error() == Some(libc::EIO) =>
+                {
+                    true
+                }
+                Err(_) => break,
+            };
+            if idle {
+                if released {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    #[test]
+    fn picker_capture_drains_output_after_release() {
+        let (master_fd, slave) = open_pty(40, 120);
+        let mut writer = std::fs::File::from(slave);
+        let expected = b"final frame\x1b[?1049l\x1b[?25h";
+        writer.write_all(expected).unwrap();
+        let recorded = Mutex::new(Vec::new());
+        let released = AtomicBool::new(true);
+        let master = unsafe { std::fs::File::from_raw_fd(master_fd) };
+        capture_picker_output(master, &recorded, &released);
+        assert_eq!(*recorded.lock().unwrap(), expected);
+        drop(writer);
     }
 
     fn open_pty(rows: u16, cols: u16) -> (i32, OwnedFd) {

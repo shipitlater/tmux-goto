@@ -1,0 +1,5 @@
+self-hosted-runner:
+  labels:
+    - macos-11-controller
+    # GitHub-hosted Xcode 27 image, not yet in actionlint's built-in catalog.
+    - xcode-27
