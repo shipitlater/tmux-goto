@@ -21,42 +21,42 @@
 # cannot omit the candidate.
 #
 # Lock protocol
-# - Mechanism: exclusive lock directory created with mkdir. The lock path is
-#   PLUGIN_ROOT/.tmux-goto-place.lock. mkdir fails when the directory already
-#   exists, so only one caller owns it. POSIX sh only. The flock command is
-#   not used.
+# - Mechanism: mkdir plus uniquely named owner tokens inside
+#   PLUGIN_ROOT/.tmux-goto-place.lock. A caller enters only after publishing
+#   its complete token and observing no other entries. POSIX sh only.
 # - Acquire wait limit: LOCK_ACQUIRE_WAIT_SECONDS (30). A waiter retries about
 #   once a second and gives up after that many seconds of sleep. The critical
 #   section is the VERSION recheck, the download-mode check of an existing
 #   binary, rename, and the optional command. Thirty seconds lets a waiter
 #   outlast an install running inside that hold.
-# - Ownership token: PLUGIN_ROOT/.tmux-goto-place.lock/owner. Line 1 is the
+# - Ownership token: .tmux-goto-place.lock/owner.<pid>.<random>. Line 1 is the
 #   owner pid. Line 2 is that process's start time from `ps -o lstart=` run
 #   with LC_ALL=C and TZ=UTC. Writers and readers pin both. LC_ALL=C alone
 #   does not make the timestamp identical, because ps still formats lstart in
 #   the process TZ. A waiter whose locale or timezone differs from the
 #   owner's still sees one timestamp.
-#   The token is written immediately after mkdir, by renaming a temporary file
-#   into place. A lock with no token is treated as live until the wait limit
-#   elapses, covering the owner still writing it.
+#   The token is prepared beside the directory on the same filesystem and
+#   atomically renamed into place after mkdir. An empty directory is left
+#   alone until the wait limit.
+#   If an empty directory is removed and recreated while a publisher is
+#   paused, both publishers may place tokens there. Neither may enter while
+#   the other's token exists; a conflicting publisher removes only its own
+#   token and retries. A holder keeps its token through the entire hold.
 # - Interrupt cleanup: EXIT, INT, and TERM kill and wait for child processes
 #   this script spawned, remove this process's candidate and version temp
-#   files, and remove the lock directory only when the owner token still
-#   matches this pid and start time. A lock whose token does not match is
-#   left in place. INT and TERM do not write a message; the caller owns the
+#   files, and remove only this process's token. rmdir removes the shared
+#   directory only if empty. Other tokens are left in place. INT and TERM
+#   do not write a message; the caller owns the
 #   user-facing line.
 # - Orphan reclaim: the recorded owner is gone when kill -0 fails, when
 #   `ps -o state=` shows a zombie (state Z; SIGKILL skipped its trap and
 #   kill -0 still succeeds), or when the pid is alive but its start time
-#   differs from the token. One waiter renames the lock directory to
-#   PLUGIN_ROOT/.tmux-goto-place.reclaim.<pid>.<random>. That rename is the
-#   step only one waiter can win. The winner reads the token again. If the
-#   owner is a live process with the same start time, the directory is renamed
-#   back and is not deleted. Otherwise the renamed directory is removed and
-#   the waiter retries mkdir. A live owner is not stolen: a matching live pid
-#   and start time is never deleted. If the lock disappears and a new owner
-#   recreates it before the rename, the post-rename check sees that new live
-#   token and puts the directory back.
+#   differs from the token. Waiters unlink only that dead owner's uniquely
+#   named token, then try rmdir on the shared directory. A delayed unlink
+#   cannot touch a new owner's different token, and rmdir cannot remove a
+#   directory containing it. No shared directory is renamed or recursively
+#   deleted. The legacy `owner` token is also recognized for orphan recovery;
+#   new callers never publish that reusable name.
 # - PID reuse assumption: `ps -o lstart=` with LC_ALL=C and TZ=UTC stays the
 #   same for the life of a process and changes when the kernel reuses a pid. kill -0
 #   succeeding is not proof of ownership. A reused pid has a different start
@@ -114,7 +114,9 @@ candidate=
 omit_candidate=0
 dest=
 lock_dir=
-lock_owned=0
+lock_created=0
+owner_token=
+owner_tmp=
 my_lstart=
 random_hex=
 ver_pid=
@@ -217,22 +219,23 @@ remove_candidate() {
   if [ -n "$ver_exp" ]; then
     rm -f -- "$ver_exp" || true
   fi
+  if [ -n "$owner_tmp" ]; then
+    rm -f -- "$owner_tmp" || true
+  fi
   return 0
 }
 
 release_owned_lock() {
-  if [ "$lock_owned" != 1 ]; then
+  if [ "$lock_created" != 1 ]; then
     return 0
   fi
-  lock_owned=0
-  if [ ! -d "$lock_dir" ]; then
-    return 0
-  fi
-  rel_pid=$(sed -n '1p' "$lock_dir/owner" 2>/dev/null || true)
-  rel_lstart=$(sed -n '2p' "$lock_dir/owner" 2>/dev/null || true)
+  lock_created=0
+  rel_pid=$(sed -n '1p' "$owner_token" 2>/dev/null || true)
+  rel_lstart=$(sed -n '2p' "$owner_token" 2>/dev/null || true)
   if [ "$rel_pid" = "$$" ] && [ "$rel_lstart" = "$my_lstart" ]; then
-    rm -rf -- "$lock_dir" || true
+    rm -f -- "$owner_token" || true
   fi
+  rmdir "$lock_dir" 2>/dev/null || true
   return 0
 }
 
@@ -251,15 +254,14 @@ do_cleanup() {
 }
 
 write_owner_token() {
-  wt_tmp="$lock_dir/owner.tmp.$$"
-  if ! printf '%s\n%s\n' "$$" "$my_lstart" > "$wt_tmp"; then
-    rm -f -- "$wt_tmp" || true
+  owner_tmp="$plugin_dir/.tmux-goto-place.owner.$$.$random_hex"
+  if ! printf '%s\n%s\n' "$$" "$my_lstart" > "$owner_tmp"; then
     return 1
   fi
-  if ! mv -- "$wt_tmp" "$lock_dir/owner" 2>/dev/null; then
-    rm -f -- "$wt_tmp" || true
+  if ! mv -- "$owner_tmp" "$owner_token" 2>/dev/null; then
     return 1
   fi
+  owner_tmp=
   return 0
 }
 
@@ -268,49 +270,40 @@ reclaim_dead_lock() {
   if [ ! -d "$lock_dir" ]; then
     return 1
   fi
-  rd_pid=
-  rd_lstart=
-  if [ -f "$lock_dir/owner" ]; then
-    rd_pid=$(sed -n '1p' "$lock_dir/owner" 2>/dev/null || true)
-    rd_lstart=$(sed -n '2p' "$lock_dir/owner" 2>/dev/null || true)
+  rd_removed=0
+  for rd_token in "$lock_dir/owner" "$lock_dir"/owner.*; do
+    [ -f "$rd_token" ] || continue
+    rd_pid=$(sed -n '1p' "$rd_token" 2>/dev/null || true)
+    rd_lstart=$(sed -n '2p' "$rd_token" 2>/dev/null || true)
     if owner_is_live "$rd_pid" "$rd_lstart"; then
-      return 1
+      continue
     fi
-  else
-    if [ "$rd_allow_missing" != 1 ]; then
-      return 1
-    fi
+    rm -f -- "$rd_token" || return 1
+    rd_removed=1
+  done
+  if [ "$rd_removed" = 1 ] || [ "$rd_allow_missing" = 1 ]; then
+    rmdir "$lock_dir" 2>/dev/null && return 0
   fi
-  rd_dest="$plugin_dir/.tmux-goto-place.reclaim.$$.$random_hex.$waited"
-  if ! mv -- "$lock_dir" "$rd_dest" 2>/dev/null; then
-    return 1
-  fi
-  rd_pid=
-  rd_lstart=
-  if [ -f "$rd_dest/owner" ]; then
-    rd_pid=$(sed -n '1p' "$rd_dest/owner" 2>/dev/null || true)
-    rd_lstart=$(sed -n '2p' "$rd_dest/owner" 2>/dev/null || true)
-  fi
-  if owner_is_live "$rd_pid" "$rd_lstart"; then
-    if [ ! -e "$lock_dir" ]; then
-      mv -- "$rd_dest" "$lock_dir" 2>/dev/null || true
-    fi
-    return 1
-  fi
-  rm -rf -- "$rd_dest" || true
-  return 0
+  return 1
 }
 
 acquire_lock() {
   waited=0
   while :; do
     if mkdir "$lock_dir" 2>/dev/null; then
+      lock_created=1
       if write_owner_token; then
-        lock_owned=1
-        return 0
+        al_conflict=0
+        for al_entry in "$lock_dir"/*; do
+          if [ "$al_entry" != "$owner_token" ]; then
+            al_conflict=1
+          fi
+        done
+        if [ "$al_conflict" = 0 ] && [ -f "$owner_token" ]; then
+          return 0
+        fi
       fi
-      rm -rf -- "$lock_dir" || true
-      return 1
+      release_owned_lock
     fi
     allow_missing=0
     if [ "$waited" -ge "$LOCK_ACQUIRE_WAIT_SECONDS" ]; then
@@ -449,6 +442,7 @@ random_hex=$(od -An -N4 -tx4 /dev/urandom 2>/dev/null | tr -d ' \n' || true)
 if [ -z "$random_hex" ]; then
   random_hex=$$
 fi
+owner_token="$lock_dir/owner.$$.$random_hex"
 
 trap 'final_status=130; exit 130' INT
 trap 'final_status=143; exit 143' TERM

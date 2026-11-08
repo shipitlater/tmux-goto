@@ -79,5 +79,6 @@ Thumbs.db
 
 # Placement lock and in-progress candidates (scripts/place-binary.sh)
 /.tmux-goto-place.lock
+/.tmux-goto-place.owner.*
 /.tmux-goto-place.reclaim.*
 /bin/.placing-*

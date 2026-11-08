@@ -107,7 +107,7 @@ ASSETS = {
 SUPPORT_TOOLS = (
     "sh", "ps", "sed", "awk", "mkdir", "mv", "rm", "chmod", "cat", "cp", "cmp",
     "od", "tr", "date", "git", "uname", "stat", "sleep", "basename",
-    "dirname", "expr",
+    "dirname", "expr", "rmdir",
 )
 
 PROXY_KEYS = (
@@ -317,10 +317,12 @@ def owner_held_files(owner_pid: int) -> list[str]:
 
 
 def lock_text(root: Path) -> str | None:
-    owner = root / LOCK_NAME / "owner"
-    if not owner.exists():
-        return None
-    return owner.read_text()
+    for owner in sorted((root / LOCK_NAME).glob("owner*")):
+        try:
+            return owner.read_text()
+        except FileNotFoundError:
+            continue
+    return None
 
 
 class LocalHTTPS:
@@ -663,7 +665,7 @@ class BinaryInstallTests(unittest.TestCase):
             env,
         )
         self.wait_for(lambda: ready.exists())
-        self.wait_for(lambda: (root / LOCK_NAME / "owner").exists())
+        self.wait_for(lambda: lock_text(root) is not None)
         return proc, hold
 
     def test_local_build_places_candidate_from_another_directory(self) -> None:
@@ -1064,6 +1066,156 @@ class BinaryInstallTests(unittest.TestCase):
         self.assertFalse((root / LOCK_NAME).exists())
         owner.wait(timeout=2)
 
+    def test_delayed_reclaimer_cannot_expose_a_live_owners_critical_section(self) -> None:
+        root = self.root_for("reclaim-race")
+        dead, _ = self.start_holder(root, "1.0.0", "0.9.0")
+        dead.kill()
+        dead.wait(timeout=3)
+        parent = Path(self.tmp.name)
+        before = parent / "before-reclaim"
+        after = parent / "after-reclaim"
+        resume_before = parent / "resume-before"
+        resume_after = parent / "resume-after"
+        for tool in ("mv", "rm"):
+            write_exe(self.stub_dir() / tool, f'''#!/bin/sh
+pause=0
+for arg in "$@"; do
+  case "$arg" in
+    */.tmux-goto-place.reclaim.*|*/.tmux-goto-place.lock/owner*) pause=1 ;;
+  esac
+done
+if [ "${{PAUSE_RECLAIM:-}}" = 1 ] && [ "$pause" = 1 ] && [ ! -f "{before}" ]; then
+  : > "{before}"
+  while [ ! -f "{resume_before}" ]; do /bin/sleep 0.02; done
+  /bin/{tool} "$@"
+  rc=$?
+  : > "{after}"
+  while [ ! -f "{resume_after}" ]; do /bin/sleep 0.02; done
+  exit "$rc"
+fi
+exec /bin/{tool} "$@"
+''')
+        candidates = {}
+        for role in ("a", "b", "c"):
+            path = root / "bin" / f".placing-{role}"
+            write_exe(path, version_script("1.0.0", role))
+            candidates[role] = path
+        b_bytes = candidates["b"].read_bytes()
+        b_started, b_release = parent / "b-started", parent / "b-release"
+        c_started = parent / "c-started"
+        a_waiting, c_waiting = parent / "a-waiting", parent / "c-waiting"
+        write_exe(self.stub_dir() / "sleep", '''#!/bin/sh
+if [ -n "${WAITING_MARKER:-}" ]; then : > "$WAITING_MARKER"; fi
+exec /bin/sleep "$@"
+''')
+        followup = parent / "followup"
+        write_exe(followup, '''#!/bin/sh
+: > "$1"
+if [ "$#" -eq 2 ]; then
+  while [ ! -f "$2" ]; do /bin/sleep 0.02; done
+fi
+''')
+
+        def start(role, command=(), extra=None):
+            return self.spawn([
+                "sh", str(root / "scripts/place-binary.sh"), "local", str(root),
+                "1.0.0", str(candidates[role]), "--", *map(str, command),
+            ], self.other_cwd(), self.base_env(extra))
+
+        a = start("a", extra={"PAUSE_RECLAIM": "1", "WAITING_MARKER": str(a_waiting)})
+        self.wait_for(before.exists)
+        b = start("b", [followup, b_started, b_release])
+        self.wait_for(b_started.exists)
+        b_token = lock_text(root)
+        resume_before.touch()
+        self.wait_for(after.exists)
+        c = start("c", [followup, c_started], {"WAITING_MARKER": str(c_waiting)})
+        self.wait_for(lambda: c_started.exists() or c_waiting.exists())
+        self.assertFalse(c_started.exists(), "C entered B's critical section")
+        self.assertIsNone(c.poll())
+        self.assertEqual(lock_text(root), b_token)
+        self.assertTrue(candidates["a"].exists())
+        self.assertTrue(candidates["c"].exists())
+        self.assertEqual((root / "bin/tmux-goto").read_bytes(), b_bytes)
+        resume_after.touch()
+        self.wait_for(a_waiting.exists)
+        self.assertFalse(c_started.exists())
+        self.assertEqual(lock_text(root), b_token)
+        b_release.touch()
+        for proc in (a, b, c):
+            out, err = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 0, err)
+            self.assertEqual((out, err), ("", ""))
+        self.assertTrue(c_started.exists())
+        self.assertEqual(leftovers(root), sorted([
+            "bin/.placing-owner", f"bin/.placing-{dead.pid}.ver",
+        ]))
+
+    def test_delayed_publisher_cannot_enter_a_recreated_live_lock(self) -> None:
+        root = self.root_for("publish-race")
+        parent = Path(self.tmp.name)
+        paused, resume = parent / "publisher-paused", parent / "publisher-resume"
+        write_exe(self.stub_dir() / "mkdir", f'''#!/bin/sh
+/bin/mkdir "$@"
+rc=$?
+case "$*" in
+  *tmux-goto-place.lock)
+    if [ "$rc" = 0 ] && [ "${{PAUSE_PUBLISH:-}}" = 1 ] && [ ! -f "{paused}" ]; then
+      : > "{paused}"
+      while [ ! -f "{resume}" ]; do /bin/sleep 0.02; done
+    fi ;;
+esac
+exit "$rc"
+''')
+        write_exe(self.stub_dir() / "sleep", '''#!/bin/sh
+if [ -n "${WAITING_MARKER:-}" ]; then : > "$WAITING_MARKER"; fi
+if [ "${FAST_WAIT:-}" = 1 ]; then exec /bin/sleep 0.01; fi
+exec /bin/sleep "$@"
+''')
+        a_candidate = root / "bin/.placing-a"
+        b_candidate = root / "bin/.placing-b"
+        write_exe(a_candidate, version_script("1.0.0", "a"))
+        write_exe(b_candidate, version_script("1.0.0", "b"))
+        b_bytes = b_candidate.read_bytes()
+        b_started, b_release = parent / "b-started", parent / "b-release"
+        a_waiting = parent / "a-waiting"
+        followup = parent / "hold-followup"
+        write_exe(followup, f'''#!/bin/sh
+: > "{b_started}"
+while [ ! -f "{b_release}" ]; do /bin/sleep 0.02; done
+''')
+        args = ["sh", str(root / "scripts/place-binary.sh"), "local", str(root), "1.0.0"]
+        a = self.spawn(args + [str(a_candidate)], self.other_cwd(),
+                       self.base_env({"PAUSE_PUBLISH": "1", "WAITING_MARKER": str(a_waiting)}))
+        self.wait_for(paused.exists)
+        b = self.spawn(args + [str(b_candidate), str(followup)], self.other_cwd(),
+                       self.base_env({"FAST_WAIT": "1"}))
+        self.wait_for(b_started.exists)
+        token = lock_text(root)
+        self.assertEqual(token.splitlines()[0], str(b.pid))
+        resume.touch()
+        self.wait_for(a_waiting.exists)
+        self.assertIsNone(a.poll())
+        self.assertTrue(a_candidate.exists())
+        self.assertEqual(lock_text(root), token)
+        self.assertEqual((root / "bin/tmux-goto").read_bytes(), b_bytes)
+        b_release.touch()
+        for proc in (a, b):
+            out, err = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 0, err)
+            self.assertEqual((out, err), ("", ""))
+        self.assertEqual(leftovers(root), [])
+
+    def test_invalid_call_preserves_an_unpublished_foreign_lock(self) -> None:
+        root = self.root_for("foreign-empty-lock")
+        installed = self.write_old_binary(root)
+        lock = root / LOCK_NAME
+        lock.mkdir()
+        result = self.place(root, "local", "1.0.0", installed)
+        self.assertEqual(result.returncode, 13, result.stderr)
+        self.assertTrue(lock.is_dir())
+        self.assertEqual(installed.read_bytes(), OLD_BYTES)
+
     def test_locale_mismatch_does_not_steal_a_live_lock(self) -> None:
         root = self.root_for("locale")
         owner, hold = self.start_holder(root, "1.0.0", "0.9.0")
@@ -1328,6 +1480,7 @@ class BinaryInstallTests(unittest.TestCase):
             "bin/tmux-goto",
             "target/release/tmux-goto",
             ".tmux-goto-place.lock/owner",
+            ".tmux-goto-place.owner.4.abcd",
             ".tmux-goto-place.reclaim.4.abcd.0",
             "bin/.placing-4-abcd",
             "bin/.placing-4.ver",

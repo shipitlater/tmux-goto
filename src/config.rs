@@ -67,6 +67,18 @@ pub struct AudioSettings {
 
 /// Bundled bell sound at the plugin root.
 pub fn bundled_sound() -> PathBuf {
+    // Installed copies follow the same bin/ layout as stored hook commands.
+    // Cargo binaries and test executables keep using the development checkout.
+    if let Ok(exe) = env::current_exe() {
+        if let Some(bin) = exe
+            .parent()
+            .filter(|bin| bin.file_name().is_some_and(|name| name == "bin"))
+        {
+            if let Some(root) = bin.parent() {
+                return root.join("sounds").join("bell.wav");
+            }
+        }
+    }
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("sounds")
         .join("bell.wav")

@@ -268,6 +268,10 @@ impl PickerApp {
                 }
             }
             Err(TmuxError::Cancelled) => return Step::Exit(0),
+            Err(err) if !terminal.is_raw() => {
+                eprintln!("tmux-goto: {err}");
+                return Step::Exit(1);
+            }
             Err(_) => {}
         }
         if terminal.take_redraw() {
@@ -2688,6 +2692,8 @@ mod tests {
         let mut picker = launch_for(&server, &tty, &session, &window, &caller);
         picker.wait_text("[!]", Duration::from_secs(5));
         picker.wait_text("Bell: pending", Duration::from_secs(2));
+        picker.write(b"/alpha\x1b[B");
+        picker.wait_frame("/ alpha", Duration::from_secs(2));
         thread::sleep(Duration::from_millis(600));
         let stable = picker.text().len();
         thread::sleep(Duration::from_millis(400));
@@ -2701,10 +2707,93 @@ mod tests {
         assert_eq!(picker.text().len(), stable, "failed bell read redrawn");
         assert!(picker.text().contains("[!]"));
         assert!(picker.text().contains("Bell: pending"));
+        let _ = leave_with_escape(&mut picker, "j/k: row");
         picker.write(b"q");
         let (code, _, err) = picker.finish();
         assert_eq!(code, 0, "{err}");
         drop(client);
+    }
+
+    #[test]
+    fn periodic_bell_runner_errors_and_cancellation_restore_once() {
+        for kind in ["utf8", "spawn", "cancel"] {
+            let server = Server::new();
+            let trigger = server.root().join("fail-bell");
+            let log = server.root().join("failed-bell-child");
+            let wrapper = script_dir(&format!(
+                r#"#!/bin/sh
+if [ -f "{trigger}" ]; then echo $$ >> "{log}"; fi
+case "$*" in
+  *show-options*)
+    if [ -f "{trigger}" ]; then
+      trap '' TERM
+      {output}
+      while :; do :; done
+    fi
+    ;;
+esac
+exec "{real}" "$@"
+"#,
+                trigger = trigger.display(),
+                log = log.display(),
+                real = real_tmux(),
+                output = if kind == "utf8" {
+                    "printf '\\377'"
+                } else {
+                    ":"
+                },
+            ));
+            let (client, tty, caller, session, window) = attach(&server);
+            let mut picker =
+                OwnedPicker::launch(&server, &tty, &session, &window, &caller, Some(&wrapper.0));
+            picker.wait_text("j/k: row", Duration::from_secs(8));
+            if kind == "spawn" {
+                fs::remove_file(wrapper.0.join("tmux")).unwrap();
+            } else {
+                fs::write(&trigger, "fail").unwrap();
+                if kind == "cancel" {
+                    wait_file(&log);
+                    picker.write(b"\x03");
+                }
+            }
+            let restored = picker.wait_text("\x1b[?1049l", Duration::from_secs(3));
+            assert_eq!(count_bytes(restored.as_bytes(), b"\x1b[?1049l"), 1);
+            let mut attrs = std::mem::MaybeUninit::<libc::termios>::uninit();
+            assert_eq!(
+                unsafe {
+                    libc::tcgetattr(
+                        std::os::fd::AsRawFd::as_raw_fd(&picker._slave),
+                        attrs.as_mut_ptr(),
+                    )
+                },
+                0
+            );
+            let attrs = unsafe { attrs.assume_init() };
+            assert_ne!(
+                attrs.c_lflag & libc::ICANON,
+                0,
+                "{kind} left raw mode enabled"
+            );
+            let (code, text, err) = picker.finish();
+            assert_eq!(code, i32::from(kind != "cancel"), "{kind}: {err}\n{text}");
+            if kind == "cancel" {
+                assert!(err.is_empty(), "{err}");
+            } else {
+                assert!(err.contains("tmux-goto: "), "{kind}: {err}");
+            }
+            assert_eq!(count_bytes(text.as_bytes(), b"\x1b[?1049l"), 1);
+            assert!(!last_frame(&text).contains("not valid UTF-8"));
+            if kind != "spawn" {
+                if kind == "utf8" {
+                    assert!(err.contains("not valid UTF-8"), "{err}");
+                }
+                let pids = fs::read_to_string(&log).unwrap();
+                let pids: Vec<_> = pids.lines().collect();
+                assert_eq!(pids.len(), 1, "bell requests continued after failure");
+                assert_reaped(pids[0].parse().unwrap());
+            }
+            drop(client);
+        }
     }
 
     fn guard(server: &Server) -> tmux::WorkerGuard {
