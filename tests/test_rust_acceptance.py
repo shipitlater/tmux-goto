@@ -130,7 +130,7 @@ class TpmUpgradeTest(ServerCase):
         tpm_commit = copy_external_source(tpm, "TMUX_GOTO_TPM_SOURCE", "https://github.com/tmux-plugins/tpm.git")
         canonical = "https://github.com/shipitlater/tmux-goto"
         env = fixture.real_curl_env(stage, server, cert, trust=True)
-        env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
+        env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / "config"), TERM=self.env["TERM"],
                    GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{upstream}.insteadOf",
                    GIT_CONFIG_VALUE_0=canonical)
         wrapper = fixture.stub_dir() / "tmux"
@@ -143,6 +143,7 @@ class TpmUpgradeTest(ServerCase):
         )
         wrapper.chmod(0o755)
         self.env.update(env)
+        self.tmux("set-environment", "-g", "TMUX_PLUGIN_MANAGER_PATH", str(plugins) + "/")
         for name in ("HOME", "XDG_CONFIG_HOME", "PATH", "CURL_LOG", "CURL_PORT", "REAL_CURL",
                      "CURL_CA_BUNDLE", "SSL_CERT_FILE", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"):
             self.tmux("set-environment", "-g", name, env[name])
@@ -168,7 +169,7 @@ class TpmUpgradeTest(ServerCase):
             self._wait_until(lambda: (installed / "bin" / "tmux-goto").exists() and
                              subprocess.check_output([str(installed / "bin" / "tmux-goto"), "--version"],
                                                      text=True).strip() == expected,
-                             timeout=35)
+                             timeout=35, message=lambda: repr(server.paths))
             self._wait_until(lambda: "[tmux-goto]" in self.tmux("show-hooks", "-gw", "pane-bell").stdout)
 
         def picker():
@@ -179,7 +180,8 @@ class TpmUpgradeTest(ServerCase):
             self._wait_until(lambda: modal not in self._pane_ids())
 
         configure(True)
-        manager("install_plugins")
+        install_output = manager("install_plugins")
+        self.assertTrue((installed / "goto.tmux").exists(), install_output)
         self.assertFalse((installed / "bin").exists(), "TPM clone must not contain a binary")
         load(old_version)
         self.assertEqual((installed / "bin" / "tmux-goto").read_bytes(), (previous / asset).read_bytes())
