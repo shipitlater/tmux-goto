@@ -17,10 +17,10 @@ import struct
 import subprocess
 import sys
 import termios
+import tempfile
 import threading
 import time
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -32,7 +32,6 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tmux_goto.cli import main
 from tmux_goto.text import string_width
 from tmux_goto.tmux import RenameTarget, parse_raw_records
 from tmux_goto.tree import Node, RawPaneRecord, filter_tree_nodes
@@ -1268,45 +1267,34 @@ sys.stderr.write("termios-ok\\n" if code == 0 and after == before else "termios-
 
 class CliExitTest(unittest.TestCase):
     def test_help_missing_args_and_runtime_errors(self):
-        stdout = io.StringIO()
-        with redirect_stdout(stdout):
-            self.assertEqual(main(["-h"]), 0)
-        self.assertIn("--socket", stdout.getvalue())
-        self.assertIn("original session ID", stdout.getvalue())
+        env = os.environ.copy()
+        env.pop("TMUX", None)
+        env.pop("TMUX_PANE", None)
 
-        stderr = io.StringIO()
-        with redirect_stderr(stderr):
-            self.assertEqual(main([]), 2)
-            self.assertEqual(main(["sound"]), 2)
-            self.assertEqual(main(["install", "extra"]), 2)
-            self.assertEqual(main(["uninstall", "extra"]), 2)
-        self.assertIn("--socket", stderr.getvalue())
-        self.assertIn("does not take arguments", stderr.getvalue())
+        def run(*args):
+            return subprocess.run([str(ROOT / "bin" / "tmux-goto"), *args],
+                                  capture_output=True, text=True, env=env, timeout=5)
 
-        saved = {key: os.environ.get(key) for key in ("TMUX", "TMUX_PANE")}
-        os.environ.pop("TMUX", None)
-        os.environ.pop("TMUX_PANE", None)
-        try:
-            stderr = io.StringIO()
-            with redirect_stderr(stderr):
-                self.assertEqual(main(["install"]), 1)
-                self.assertEqual(main(["uninstall"]), 2)
-            self.assertIn("TMUX is not set", stderr.getvalue())
-        finally:
-            for key, value in saved.items():
-                if value is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = value
-
-        with patch("tmux_goto.cli.PickerApp.run", side_effect=RuntimeError("list-panes failed")):
-            stderr = io.StringIO()
-            with redirect_stderr(stderr):
-                code = main(
-                    ["--socket", "s", "--client", "c", "--session", "$1", "--window", "@1", "--pane", "%1"]
-                )
-        self.assertEqual(code, 1)
-        self.assertEqual(stderr.getvalue().strip(), "tmux-goto: list-panes failed")
+        help_run = run("-h")
+        self.assertEqual(help_run.returncode, 0, help_run.stderr)
+        self.assertIn("--socket", help_run.stdout)
+        self.assertIn("original session ID", help_run.stdout)
+        self.assertEqual(help_run.stderr, "")
+        for args in ((), ("sound",), ("install", "extra"), ("uninstall", "extra")):
+            result = run(*args)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertTrue(result.stderr.startswith("tmux-goto:"), result.stderr)
+        self.assertIn("--socket", run().stderr)
+        self.assertIn("does not take arguments", run("install", "extra").stderr)
+        missing = run("install")
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("TMUX is not set", missing.stderr)
+        self.assertEqual(run("uninstall").returncode, 2)
+        with tempfile.TemporaryDirectory(prefix="tmux-goto-cli-") as directory:
+            result = run("--socket", str(Path(directory) / "missing.sock"), "--client", "unused",
+                         "--session", "$1", "--window", "@1", "--pane", "%1")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(result.stderr.startswith("tmux-goto:"), result.stderr)
 
 
 def _child_env():
