@@ -2,10 +2,9 @@
 # execution from scripts/release-assets.sh. Image digests and the deployment
 # target live in that script.
 #
-# Each Linux runner runs cargo test for the architecture it can execute.
-# It may smoke-test the other architecture in Debian 10, and that step does
-# not report those release tests as passed. The workflow is successful only
-# when both native test jobs succeeded.
+# Each Linux runner runs release tests and Debian 10 validation for its own
+# architecture. Both native jobs must pass; user-mode emulation is not used
+# as a substitute for either architecture's tests or minimum-environment run.
 #
 # The macOS 11 controller is a current self-hosted runner with SSH access
 # to the macos-11 host alias. The target has Python 3, tmux 3.8, and Rosetta
@@ -44,19 +43,16 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v7
 
-      - name: Prepare containers and checksum tests
+      - name: Prepare checksum tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-user-static libdigest-sha-perl
+          sudo apt-get install -y libdigest-sha-perl
 
       - name: Test the macOS 11 SSH transfer and failure paths
         run: python3 -m unittest discover -s tests -p test_release_assets.py
 
       - name: Native release tests, ABI check, and Debian 10 smoke test
         run: sh scripts/release-assets.sh linux-native
-
-      - name: Smoke-test the other architecture in Debian 10
-        run: sh scripts/release-assets.sh linux-foreign
 
       - name: Upload the native asset
         uses: actions/upload-artifact@v7
