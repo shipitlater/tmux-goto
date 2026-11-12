@@ -52,6 +52,8 @@ def measure():
             env.update(PATH=str(player_bin) + os.pathsep + env["PATH"],
                        PLAYER_READY=str(fifo), TMUX_GOTO_SOUND_SYSTEM="Linux",
                        TMUX_GOTO_AUDIO_LOCK_DIRECTORY=str(Path(case.tmp.name) / "locks"))
+            for key in ("PATH", "PLAYER_READY", "TMUX_GOTO_SOUND_SYSTEM", "TMUX_GOTO_AUDIO_LOCK_DIRECTORY"):
+                case.tmux("set-environment", "-g", key, env[key])
             pid = case._format("alpha:0", "#{pid}")
             output = {}
             commands = {
