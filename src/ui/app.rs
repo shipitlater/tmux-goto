@@ -2810,6 +2810,13 @@ exec "{real}" "$@"
             }
             let restored = picker.wait_text("\x1b[?1049l", Duration::from_secs(3));
             assert_eq!(count_bytes(restored.as_bytes(), b"\x1b[?1049l"), 1);
+            // The restore sequence is written before tcsetattr. Observe the
+            // terminal mode only after the picker has finished restoring it.
+            harness::wait_until(
+                || {},
+                || picker.try_finished().is_some(),
+                || restored.clone(),
+            );
             let mut attrs = std::mem::MaybeUninit::<libc::termios>::uninit();
             assert_eq!(
                 unsafe {
