@@ -557,18 +557,11 @@ impl State {
         // and the child pipes together.
         let budget = timeout.min(IDLE_WAIT);
         let started = Instant::now();
-        let probe = budget.is_zero();
         let signal_fd = self.pipe_read.as_ref().map(|pipe| pipe.as_raw_fd());
         loop {
-            let elapsed = started.elapsed();
-            if !probe && elapsed >= budget {
-                return Ok(idle_ready(extra));
-            }
-            let remaining = if probe {
-                Duration::ZERO
-            } else {
-                budget - elapsed
-            };
+            // Probe even after the budget expires: input may have arrived while
+            // this thread was descheduled.
+            let remaining = budget.saturating_sub(started.elapsed());
             let mut read_set: libc::fd_set = unsafe { std::mem::zeroed() };
             unsafe { libc::FD_ZERO(&mut read_set) };
             let mut max_fd = -1;
@@ -611,7 +604,7 @@ impl State {
             if rc < 0 {
                 let err = io::Error::last_os_error();
                 if err.kind() == io::ErrorKind::Interrupted {
-                    if probe {
+                    if remaining.is_zero() {
                         return Ok(idle_ready(extra));
                     }
                     continue;
@@ -1955,6 +1948,27 @@ mod tests {
                 .all(|delay| *delay >= Duration::from_millis(45)),
             "{delays:?}"
         );
+        terminal.finish(false);
+    }
+
+    #[test]
+    fn queued_input_is_read_after_the_wait_budget_expires() {
+        let _lock = test_lock();
+        let pty = PtyPair::open();
+        let mut terminal = Terminal::from_fds(pty.slave_fd(), pty.slave_fd());
+        terminal.setup().unwrap();
+        write_master(pty.master_fd(), b"\x1b");
+        assert!(terminal.poll_input(&[]).unwrap().events.is_empty());
+        assert!(terminal.input_pending());
+        terminal.state.last_input = Some(Instant::now() - IDLE_WAIT);
+        write_master(pty.master_fd(), b"[A");
+        let poll = terminal
+            .state
+            .poll_for(&[], Duration::from_nanos(1))
+            .unwrap();
+        assert_eq!(poll.events, vec![Event::Key(Key::new("up"))]);
+        assert!(terminal.idle_resolve_delays().is_empty());
+        assert!(!terminal.input_pending());
         terminal.finish(false);
     }
 
