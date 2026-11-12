@@ -1014,6 +1014,7 @@ class QuotedHandoffTest(ServerCase):
         self.tmux("send-keys", "-t", modal, "/")
         self._send_literal(modal, "Unique handoff target")
         self._wait_capture(modal, "/ Unique handoff target")
+        self.tmux("send-keys", "-t", modal, "Down", "Down")
         location = self._format(target, "#{session_name}:#{window_index}.#{pane_index}")
         self._wait_capture(modal, "Location: " + location)
         self._wait_capture(modal, "Bell: pending")

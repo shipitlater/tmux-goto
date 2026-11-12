@@ -7,6 +7,7 @@ used. Cleanup is ``kill-server`` with that socket.
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import os
 import pty
@@ -136,6 +137,15 @@ class ParsePendingBellsTest(unittest.TestCase):
 
 
 class BellStateTest(unittest.TestCase):
+    def _queue_handoff(self, socket, picker, client, target, *, expected_pane_id="", server_pid=None):
+        driver = os.environ.get("TMUX_GOTO_HANDOFF_DRIVER", ROOT / "target/debug/examples/handoff-driver")
+        result = subprocess.run(
+            [str(driver), socket, picker, client, target, expected_pane_id, server_pid or ""],
+            capture_output=True, text=True, env=self.env, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return int(result.stdout.strip())
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="tmux-goto-bell-")
         self.sock = str(Path(self.tmp.name) / "tmux.sock")
@@ -208,6 +218,9 @@ class BellStateTest(unittest.TestCase):
         self._wait_capture(picker, "j/k: row")
         self.tmux("send-keys", "-t", picker, "/")
         self._send_literal(picker, "Atomic direct target")
+        self._wait_capture(picker, "/ Atomic direct target")
+        # Search can retain an ancestor; explicitly select its matching pane.
+        self.tmux("send-keys", "-t", picker, "Down", "Down")
         self._wait_capture(picker, "Bell: pending")
         self.tmux("send-keys", "-t", picker, "Enter")
         self._wait_until(ready.exists)
@@ -235,6 +248,7 @@ class BellStateTest(unittest.TestCase):
         self.tmux("send-keys", "-t", picker, "/")
         self._send_literal(picker, "Vanished direct target")
         self._wait_capture(picker, "/ Vanished direct target")
+        self.tmux("send-keys", "-t", picker, "Down", "Down")
         self.tmux("kill-pane", "-t", target)
         self.tmux("send-keys", "-t", picker, "Enter")
         self._wait_until(lambda: status.exists() and picker not in self._pane_ids())
@@ -261,6 +275,7 @@ class BellStateTest(unittest.TestCase):
         self.tmux("send-keys", "-t", picker, "/")
         self._send_literal(picker, "Sole window target")
         self._wait_capture(picker, "/ Sole window target")
+        self.tmux("send-keys", "-t", picker, "Down", "Down")
         self.tmux("set-hook", "-g", "session-window-changed[zz-observed]", "set-option -s @sole-window-closed 1")
         if not success:
             self.tmux("kill-pane", "-t", target)
@@ -282,7 +297,7 @@ class BellStateTest(unittest.TestCase):
         picker = self.tmux("new-pane", "-O", "-K", "-C", "-x", "80", "-y", "20", "-X", "0", "-Y", "0", "-P", "-F", "#{pane_id}", "-t", origin, "--", "sleep", "600").stdout.strip()
         self.tmux("kill-pane", "-t", origin)
         self.tmux("set-hook", "-g", "session-window-changed[zz-observed]", "set-option -s @sole-window-closed 1")
-        self.assertEqual(queue_picker_handoff(self.sock, picker, tty, f"{session}:{window}.%999999"), 1)
+        self.assertEqual(self._queue_handoff(self.sock, picker, tty, f"{session}:{window}.%999999"), 1)
         self._wait_until(lambda: self.tmux("show-options", "-sqv", "@sole-window-closed").stdout.strip() == "1")
         self.assertEqual(read_pending_bells(self.sock), {fallback, target})
         self._assert_close_finished()
@@ -298,7 +313,7 @@ class BellStateTest(unittest.TestCase):
         self.tmux("switch-client", "-c", visitor, "-t", "beta:" + source)
         for pane in (origin, fallback):
             self._ring(pane)
-        self.assertEqual(queue_picker_handoff(self.sock, picker, tty, f"{session}:{window}.%999999"), 1)
+        self.assertEqual(self._queue_handoff(self.sock, picker, tty, f"{session}:{window}.%999999"), 1)
         self._wait_until(lambda: picker not in self._pane_ids())
         self._assert_close_finished()
         self.assertEqual(read_pending_bells(self.sock), {origin, fallback})
@@ -312,7 +327,7 @@ class BellStateTest(unittest.TestCase):
         self.tmux("set-option", "-g", "detach-on-destroy", "off")
         picker = self.tmux("new-session", "-d", "-s", "beta", "-P", "-F", "#{pane_id}", "--", "sleep", "600").stdout.strip()
         self.tmux("switch-client", "-c", tty, "-t", "beta")
-        self.assertEqual(queue_picker_handoff(self.sock, picker, tty, f"{session}:{window}.%999999"), 1)
+        self.assertEqual(self._queue_handoff(self.sock, picker, tty, f"{session}:{window}.%999999"), 1)
         self._wait_until(lambda: self._client_pane(tty) in {origin, target})
         self._assert_close_finished()
         self.assertEqual(read_pending_bells(self.sock), {origin, target})
@@ -400,7 +415,7 @@ class BellStateTest(unittest.TestCase):
         script = f"touch {shlex.quote(str(ready))}; while [ ! -e {shlex.quote(str(release))} ]; do sleep 0.01; done"
         self.tmux("set-hook", "-g", "session-window-changed[00-hold]", "run-shell " + shlex.quote(script))
         self.tmux("set-hook", "-g", "session-window-changed[zz-done]", "set-option -s @reinstall-visit-done 1")
-        self.assertEqual(queue_picker_handoff(self.sock, picker, tty, f"{session}:{window}.%999999"), 1)
+        self.assertEqual(self._queue_handoff(self.sock, picker, tty, f"{session}:{window}.%999999"), 1)
         self._wait_until(ready.exists)
         self.assertEqual(self.tmux("show-options", "-sqv", CLOSING_OPTION).stdout.strip(), picker)
         env = self.env.copy()
@@ -424,7 +439,7 @@ class BellStateTest(unittest.TestCase):
         script = f"touch {shlex.quote(str(ready))}; while [ ! -e {shlex.quote(str(release))} ]; do sleep 0.01; done"
         body = "if-shell -F '#{==:#{hook_old_window}," + source + "}' " + shlex.quote("run-shell " + shlex.quote(script))
         self.tmux("set-hook", "-g", "session-window-changed[00-hold]", body)
-        self.assertEqual(queue_picker_handoff(self.sock, picker, tty, f"{session}:{window}.%999999"), 1)
+        self.assertEqual(self._queue_handoff(self.sock, picker, tty, f"{session}:{window}.%999999"), 1)
         self._wait_until(ready.exists)
         self.assertEqual(self.tmux("show-options", "-sqv", CLOSING_OPTION).stdout.strip(), picker)
         self.tmux("switch-client", "-c", visitor, "-t", target)
@@ -503,6 +518,7 @@ class BellStateTest(unittest.TestCase):
         self.tmux("send-keys", "-t", picker, "/")
         self._send_literal(picker, "Delayed direct target")
         self._wait_capture(picker, "/ Delayed direct target")
+        self.tmux("send-keys", "-t", picker, "Down", "Down")
         self.tmux("send-keys", "-t", picker, "Enter")
         self._wait_until(ready.exists)
         self.tmux("kill-pane", "-t", picker)
@@ -529,7 +545,7 @@ class BellStateTest(unittest.TestCase):
         body = "if-shell -F '#{==:#{hook_old_pane}," + picker + "}' "
         body += shlex.quote(unzoom + " ; detach-client -t " + tty)
         self.tmux("set-hook", "-g", "window-pane-changed[00-fail]", body)
-        queue_picker_handoff(self.sock, picker, tty, f"{session}:{window}.{target}")
+        self._queue_handoff(self.sock, picker, tty, f"{session}:{window}.{target}")
         self._wait_until(lambda: tty not in self._client_ttys() and picker not in self._pane_ids())
         self.assertEqual(self.tmux("display-message", "-p", "-t", origin, "#{window_zoomed_flag}").stdout.strip(), "0")
 
@@ -544,7 +560,7 @@ class BellStateTest(unittest.TestCase):
                            "-P", "-F", "#{pane_id}", "-t", origin, "--", "sleep", "30").stdout.strip()
         body = "if-shell -F '#{==:#{hook_pane}," + target + "}' " + shlex.quote("kill-pane -t " + target)
         self.tmux("set-hook", "-g", "client-session-changed[zz-kill]", body)
-        queue_picker_handoff(self.sock, picker, tty, f"{session}:{target_window}.{target}")
+        self._queue_handoff(self.sock, picker, tty, f"{session}:{target_window}.{target}")
         self._wait_until(lambda: target not in self._pane_ids() and self._client_pane(tty) == fallback)
         self.assertEqual(self.tmux("display-message", "-p", "-t", fallback, "#{window_zoomed_flag}").stdout.strip(), "0")
 
@@ -559,6 +575,7 @@ class BellStateTest(unittest.TestCase):
         self.tmux("send-keys", "-t", picker, "/")
         self._send_literal(picker, "Restart direct target")
         self._wait_capture(picker, "/ Restart direct target")
+        self.tmux("send-keys", "-t", picker, "Down", "Down")
         self.tmux("send-keys", "-t", picker, "Enter")
         self._wait_until(ready.exists)
         old_pid = int(self.tmux("display-message", "-p", "#{pid}").stdout.strip())
@@ -652,7 +669,7 @@ class BellStateTest(unittest.TestCase):
         if switch_fails:
             self._install_disconnect_hook(tty)
             self._install_hooks()
-        queue_picker_handoff(self.sock, picker, tty, f"{session}:{target_window}.{target}")
+        self._queue_handoff(self.sock, picker, tty, f"{session}:{target_window}.{target}")
         self._wait_until(lambda: picker not in self._pane_ids())
         if switch_fails:
             self._wait_until(lambda: tty not in self._client_ttys())
@@ -710,7 +727,7 @@ class BellStateTest(unittest.TestCase):
         return contexts
 
     def _submit_handoff(self, c):
-        return queue_picker_handoff(self.sock, c.picker, c.client, f"{c.session}:{c.window}.{c.target}")
+        return self._queue_handoff(self.sock, c.picker, c.client, f"{c.session}:{c.window}.{c.target}")
 
     def _assert_overlapping_handoffs(self, order, failed):
         contexts = self._overlapping_fixture()
@@ -1009,7 +1026,7 @@ class BellStateTest(unittest.TestCase):
             "sleep",
             "30",
         ).stdout.strip()
-        self.assertEqual(queue_picker_handoff(self.sock, picker, tty, "%999999"), 1)
+        self.assertEqual(self._queue_handoff(self.sock, picker, tty, "%999999"), 1)
         self._assert_close_finished()
         self.assertIn(caller, read_pending_bells(self.sock))
         self.assertIn(other, read_pending_bells(self.sock))
@@ -1325,7 +1342,7 @@ class BellStateTest(unittest.TestCase):
         message_at = len(self.transcript)
         # The picker hands this compound target to switch-client. After the
         # pane dies, display-message -t still exits 0 and names another pane.
-        queue_picker_handoff(
+        self._queue_handoff(
             self.sock,
             picker,
             tty,
@@ -1412,7 +1429,7 @@ class BellStateTest(unittest.TestCase):
             "sleep",
             "30",
         ).stdout.strip()
-        queue_picker_handoff(
+        self._queue_handoff(
             self.sock,
             picker,
             tty,
@@ -1671,6 +1688,10 @@ class BellStateTest(unittest.TestCase):
                     chunk = os.read(master, 65536)
                 except BlockingIOError:
                     break
+                except OSError as err:
+                    if err.errno == errno.EIO:
+                        break
+                    raise
                 if not chunk:
                     break
                 if master is self.master:

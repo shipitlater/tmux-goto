@@ -6,6 +6,10 @@ publish = false
 
 # The user-facing version is the plugin-root VERSION file, embedded at build time.
 
+[[example]]
+name = "handoff-driver"
+path = "tests/support/handoff.rs"
+
 [dependencies]
 # ICU4X 2.0 compiled data is Unicode 16.0, matching Python 3.14.9.
 # Later 2.x releases ship Unicode 17 or 18, so the versions stay exact.

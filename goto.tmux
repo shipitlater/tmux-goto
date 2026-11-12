@@ -7,7 +7,7 @@
 
 set -eu
 
-plugin_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || {
+plugin_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || {
   echo "tmux-goto: cannot resolve the plugin directory" >&2
   exit 0
 }

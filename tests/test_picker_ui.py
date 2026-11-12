@@ -6,6 +6,7 @@ tmux server. ``TMUX`` and ``TMUX_PANE`` are removed from child environments.
 
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
@@ -225,6 +226,10 @@ def _read_available(master: int) -> bytes:
             chunk = os.read(master, 65536)
         except BlockingIOError:
             break
+        except OSError as err:
+            if err.errno == errno.EIO:
+                break
+            raise
         if not chunk:
             break
         chunks.append(chunk)
@@ -1157,27 +1162,25 @@ class TerminalRestoreTest(unittest.TestCase):
         self.assertEqual(data.count(b"\x1b[?1049l"), 1)
 
     def test_eof_restores_termios(self):
-        previous_hup = signal.signal(signal.SIGHUP, signal.SIG_IGN)
-        master, slave = pty.openpty()
-        text = None
+        master, text = _open_pty()
+        before = termios.tcgetattr(text.fileno())
+        terminal = Terminal(stdin=text, stdout=text)
+        read = os.read
         try:
-            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-            before = termios.tcgetattr(slave)
-            os.close(master)
-            text = io.TextIOWrapper(
-                os.fdopen(slave, "r+b", buffering=0),
-                encoding="utf-8",
-                newline="\n",
-                write_through=True,
-            )
             app = PickerApp("unused", "unused", "$0", "@0", "%0")
-            code = app.event_loop(Terminal(stdin=text, stdout=text))
-            self.assertEqual(code, 0)
+            # Inject EOF after setup while retaining the tty for restoration.
+            # Closing its master first makes tcgetattr fail on Linux instead.
+            with _MasterDrain(master) as drain, \
+                    patch("tmux_goto.ui.app.select.select", return_value=([text], [], [])), \
+                    patch("tmux_goto.ui.app.os.read",
+                          side_effect=lambda fd, size: b"" if fd == text.fileno() else read(fd, size)):
+                self.assertEqual(app.event_loop(terminal), 0)
             self.assertEqual(termios.tcgetattr(text.fileno()), before)
+            self.assertEqual(drain.data.count(b"\x1b[?1049l"), 1)
         finally:
-            signal.signal(signal.SIGHUP, previous_hup)
-            if text is not None:
-                text.close()
+            terminal.restore()
+            text.close()
+            os.close(master)
 
     def test_signals_restore_once_and_exit(self):
         for signame in ("SIGINT", "SIGTERM", "SIGHUP"):

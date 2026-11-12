@@ -127,11 +127,14 @@ From this directory:
 sh scripts/build-local.sh
 cargo test --locked
 cargo test --release --locked
+cargo build --locked --example handoff-driver
 python3 -m unittest discover -s tests
 sh -n goto.tmux
 ```
 
 Python 3.10 or newer is used by development fixtures and the retained Python regression baseline, not by the plugin runtime. The black-box integration tests require a built `bin/tmux-goto`; the release bootstrap test also requires the four validated assets and `SHA256SUMS` in `dist/`, or in `TMUX_GOTO_RELEASE_ASSETS`.
+
+The handoff scenarios call the Rust library through `target/debug/examples/handoff-driver`. Set `TMUX_GOTO_HANDOFF_DRIVER` to use a separately built native driver. This development fixture is not installed or included in release assets.
 
 The TPM upgrade test additionally requires `TMUX_GOTO_PREVIOUS_ASSETS` pointing to a different validated release. It uses those actual bytes with a loopback HTTPS fixture and the real TPM loader, updater, and cleaner. Without that variable the upgrade test is explicitly skipped.
 
