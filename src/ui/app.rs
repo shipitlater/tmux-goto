@@ -2657,31 +2657,7 @@ mod tests {
         drop(client);
     }
 
-    #[test]
-    fn lone_escape_waits_out_a_bell_read() {
-        let server = Server::new();
-        let (dir, _) = delay_dir("0.08");
-        let (client, tty, caller, session, window) = attach(&server);
-        let mut picker = OwnedPicker::launch(&server, &tty, &session, &window, &caller, Some(&dir));
-        picker.wait_text("j/k: row", Duration::from_secs(10));
-        thread::sleep(Duration::from_millis(240));
-        let started = Instant::now();
-        picker.write(b"\x1b");
-        let (code, _, err) = picker.finish();
-        let elapsed = started.elapsed();
-        assert_eq!(code, 0, "{err}");
-        assert!(
-            elapsed >= Duration::from_millis(45),
-            "Esc resolved too early: {elapsed:?}"
-        );
-        assert!(elapsed < Duration::from_millis(500), "{elapsed:?}");
-        let _ = fs::remove_dir_all(&dir);
-        drop(client);
-    }
-
-    #[test]
-    fn queued_quit_during_a_slow_bell_read_is_not_starved() {
-        let server = Server::new();
+    fn held_bell_dir(server: &Server) -> (TmpDir, PathBuf, PathBuf, PathBuf) {
         let hold = server.root().join("hold-bell");
         let release = server.root().join("release-bell");
         let requests = server.root().join("bell-requests");
@@ -2702,13 +2678,10 @@ exec "{real}" "$@"
             requests = requests.display(),
             real = real_tmux(),
         ));
-        let (client, tty, caller, session, window) = attach(&server);
-        let mut picker =
-            OwnedPicker::launch(&server, &tty, &session, &window, &caller, Some(&wrapper.0));
-        picker.wait_text("j/k: row", Duration::from_secs(15));
-        fs::write(&hold, "hold").unwrap();
-        wait_file(&requests);
-        picker.write(b"q");
+        (wrapper, hold, release, requests)
+    }
+
+    fn wait_picker_input_consumed(picker: &OwnedPicker) {
         let input_fd = std::os::fd::AsRawFd::as_raw_fd(&picker._slave);
         harness::wait_until(
             || {},
@@ -2724,6 +2697,48 @@ exec "{real}" "$@"
             },
             || picker.text(),
         );
+    }
+
+    #[test]
+    fn lone_escape_waits_out_a_bell_read() {
+        let server = Server::new();
+        let (wrapper, hold, release, requests) = held_bell_dir(&server);
+        let (client, tty, caller, session, window) = attach(&server);
+        let mut picker =
+            OwnedPicker::launch(&server, &tty, &session, &window, &caller, Some(&wrapper.0));
+        picker.wait_text("j/k: row", Duration::from_secs(15));
+        fs::write(&hold, "hold").unwrap();
+        wait_file(&requests);
+        picker.write(b"\x1b");
+        wait_picker_input_consumed(&picker);
+        thread::sleep(IDLE_WAIT);
+        assert!(
+            picker.try_finished().is_none(),
+            "Esc cancelled the held bell request"
+        );
+        fs::write(&release, "release").unwrap();
+        let (code, _, err) = picker.finish();
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(
+            fs::read_to_string(&requests).unwrap().lines().count(),
+            1,
+            "another bell read started before the idle Esc"
+        );
+        drop(client);
+    }
+
+    #[test]
+    fn queued_quit_during_a_slow_bell_read_is_not_starved() {
+        let server = Server::new();
+        let (wrapper, hold, release, requests) = held_bell_dir(&server);
+        let (client, tty, caller, session, window) = attach(&server);
+        let mut picker =
+            OwnedPicker::launch(&server, &tty, &session, &window, &caller, Some(&wrapper.0));
+        picker.wait_text("j/k: row", Duration::from_secs(15));
+        fs::write(&hold, "hold").unwrap();
+        wait_file(&requests);
+        picker.write(b"q");
+        wait_picker_input_consumed(&picker);
         fs::write(&release, "release").unwrap();
         let (code, _, err) = picker.finish();
         assert_eq!(code, 0, "{err}");

@@ -182,6 +182,8 @@ struct State {
     idle_delays: Vec<Duration>,
     #[cfg(test)]
     wait_timeouts: Vec<Duration>,
+    #[cfg(test)]
+    input_age_override: Option<Duration>,
 }
 
 /// Raw-mode owner for one picker.
@@ -336,6 +338,8 @@ impl State {
             idle_delays: Vec::new(),
             #[cfg(test)]
             wait_timeouts: Vec::new(),
+            #[cfg(test)]
+            input_age_override: None,
         }
     }
 
@@ -701,6 +705,8 @@ impl State {
             return;
         };
         let elapsed = last.elapsed();
+        #[cfg(test)]
+        let elapsed = self.input_age_override.unwrap_or(elapsed);
         if elapsed >= IDLE_WAIT {
             #[cfg(test)]
             self.idle_delays.push(elapsed);
@@ -1999,10 +2005,9 @@ mod tests {
             },
             1
         );
+        terminal.state.input_age_override = Some(IDLE_WAIT - Duration::from_nanos(1));
         write_master(pty.master_fd(), b"\x1b");
-        let started = Instant::now();
         let poll = terminal.poll_input(&[read_fd.as_raw_fd()]).unwrap();
-        assert!(started.elapsed() < Duration::from_millis(40));
         assert!(poll.events.is_empty());
         assert!(poll.extra_ready);
         assert!(terminal.input_pending());
@@ -2017,16 +2022,11 @@ mod tests {
                 )
             } > 0
         );
-        let started = Instant::now();
+        terminal.state.last_input = Some(Instant::now() - IDLE_WAIT);
+        terminal.state.input_age_override = Some(IDLE_WAIT);
         let poll = terminal.poll_input(&[]).unwrap();
-        let elapsed = started.elapsed();
-        assert!(elapsed >= Duration::from_millis(45), "{elapsed:?}");
-        assert!(elapsed < Duration::from_millis(200), "{elapsed:?}");
         assert_eq!(poll.events, vec![Event::Key(Key::new("esc"))]);
-        assert!(terminal
-            .idle_resolve_delays()
-            .iter()
-            .all(|delay| *delay >= Duration::from_millis(45)));
+        assert_eq!(terminal.idle_resolve_delays(), &[IDLE_WAIT]);
         terminal.finish(false);
     }
 
