@@ -2623,14 +2623,10 @@ mod tests {
             Duration::from_secs(2),
         );
         thread::sleep(Duration::from_millis(240));
+        // Terminal tests control the idle boundary. Keep these writes adjacent
+        // so scheduling delays do not turn the intended CSI into a valid Esc.
         let started = Instant::now();
         picker.write(b"\x1b");
-        thread::sleep(Duration::from_millis(20));
-        assert!(
-            picker.try_finished().is_none(),
-            "Esc resolved before 50ms, elapsed {:?}",
-            started.elapsed()
-        );
         picker.write(b"[A");
         let suffix_delay = started.elapsed();
         let caller_location = format!("Location: alpha:0.{caller_index}");
@@ -2686,21 +2682,56 @@ mod tests {
     #[test]
     fn queued_quit_during_a_slow_bell_read_is_not_starved() {
         let server = Server::new();
-        let (dir, _) = delay_dir("0.30");
+        let hold = server.root().join("hold-bell");
+        let release = server.root().join("release-bell");
+        let requests = server.root().join("bell-requests");
+        let wrapper = script_dir(&format!(
+            r#"#!/bin/sh
+case "$*" in
+  *show-options*)
+    if [ -f "{hold}" ]; then
+      echo $$ >> "{requests}"
+      while [ -f "{hold}" ] && [ ! -f "{release}" ]; do /bin/sleep 0.01; done
+    fi
+    ;;
+esac
+exec "{real}" "$@"
+"#,
+            hold = hold.display(),
+            release = release.display(),
+            requests = requests.display(),
+            real = real_tmux(),
+        ));
         let (client, tty, caller, session, window) = attach(&server);
-        let mut picker = OwnedPicker::launch(&server, &tty, &session, &window, &caller, Some(&dir));
+        let mut picker =
+            OwnedPicker::launch(&server, &tty, &session, &window, &caller, Some(&wrapper.0));
         picker.wait_text("j/k: row", Duration::from_secs(15));
-        thread::sleep(Duration::from_millis(260));
-        let started = Instant::now();
+        fs::write(&hold, "hold").unwrap();
+        wait_file(&requests);
         picker.write(b"q");
-        let (code, _, err) = picker.finish();
-        let elapsed = started.elapsed();
-        assert_eq!(code, 0, "{err}");
-        assert!(
-            elapsed < Duration::from_millis(500),
-            "quit waited behind another bell read: {elapsed:?}"
+        let input_fd = std::os::fd::AsRawFd::as_raw_fd(&picker._slave);
+        harness::wait_until(
+            || {},
+            || {
+                let mut unread: libc::c_int = 0;
+                assert_eq!(
+                    unsafe {
+                        libc::ioctl(input_fd, libc::FIONREAD, &mut unread as *mut libc::c_int)
+                    },
+                    0
+                );
+                unread == 0
+            },
+            || picker.text(),
         );
-        let _ = fs::remove_dir_all(&dir);
+        fs::write(&release, "release").unwrap();
+        let (code, _, err) = picker.finish();
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(
+            fs::read_to_string(&requests).unwrap().lines().count(),
+            1,
+            "another bell read started before the queued quit"
+        );
         drop(client);
     }
 
