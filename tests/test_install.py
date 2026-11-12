@@ -7,6 +7,7 @@ replaced with the test server and restored afterwards.
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import os
 import pty
@@ -312,6 +313,10 @@ class ServerCase(unittest.TestCase):
                 chunk = os.read(self.master, 65536)
             except BlockingIOError:
                 return
+            except OSError as err:
+                if err.errno == errno.EIO:
+                    return
+                raise
             if not chunk:
                 return
 
