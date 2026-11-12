@@ -13,6 +13,9 @@ fn version() -> &'static str {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
+    let help = args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "-h" | "--help"));
     if args.first().map(String::as_str) == Some("--version") {
         if args.len() == 1 {
             return print_version();
@@ -21,10 +24,27 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     if args.first().map(String::as_str) == Some("hooks") {
+        if help {
+            return print_help("usage: tmux-goto hooks install|remove --socket PATH --server-pid PID\n\nRegister or remove Goto hooks on the specified tmux server.\n");
+        }
         return hooks_main(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("sound") && help {
+        return print_help("usage: tmux-goto sound --socket PATH --server-pid PID [--pane PANE]\n\nPlay one Goto bell on the specified tmux server.\n");
     }
     if let Some(code) = cli::run_if_server(&args) {
         return ExitCode::from(code as u8);
+    }
+    if help {
+        return print_help(concat!(
+            "usage: tmux-goto --socket SOCKET --client TTY --session ID --window ID --pane ID\n\n",
+            "tmux Goto tree picker\n\n",
+            "  --socket SOCKET  tmux socket path\n",
+            "  --client TTY     client tty\n",
+            "  --session ID     original session ID\n",
+            "  --window ID      original window ID\n",
+            "  --pane ID        original pane ID\n",
+        ));
     }
     match parse_picker(&args) {
         Ok(picker) => ExitCode::from(app::run(picker) as u8),
@@ -33,6 +53,13 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn print_help(text: &str) -> ExitCode {
+    if io::stdout().lock().write_all(text.as_bytes()).is_err() {
+        return ExitCode::from(1);
+    }
+    ExitCode::SUCCESS
 }
 
 fn print_version() -> ExitCode {

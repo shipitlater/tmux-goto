@@ -46,7 +46,7 @@ from tmux_goto.ui.app import PickerApp
 
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-SCRIPT = ROOT / "tmux-goto.py"
+SCRIPT = ROOT / "bin" / "tmux-goto"
 PICKER = SimpleNamespace(
     parse_raw_records=parse_raw_records,
     build_tree_nodes=build_tree_nodes,
@@ -111,7 +111,7 @@ class PickerBaselineTest(unittest.TestCase):
     def test_cli_requires_the_five_arguments(self):
         env = os_env_without_live_tmux()
         help_run = subprocess.run(
-            [sys.executable, str(SCRIPT), "-h"],
+            [str(SCRIPT), "-h"],
             capture_output=True,
             text=True,
             env=env,
@@ -124,7 +124,7 @@ class PickerBaselineTest(unittest.TestCase):
         self.assertIn("original pane ID", help_run.stdout)
 
         missing = subprocess.run(
-            [sys.executable, str(SCRIPT)],
+            [str(SCRIPT)],
             capture_output=True,
             text=True,
             env=env,
