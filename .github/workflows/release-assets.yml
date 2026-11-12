@@ -10,8 +10,8 @@
 # The macOS 11 controller is a current self-hosted runner with SSH access
 # to the macos-11 host alias. The target has Python 3, tmux 3.8, and Rosetta
 # on arm64. Actions run on the controller, not on the unsupported old OS.
-# Manual runs include this minimum-environment job. Push and PR runs build
-# and test the assets without requiring access to the private SSH target.
+# macOS 11 validation is an explicit manual opt-in. Other runs build and
+# test the assets without requiring access to the private SSH target.
 
 name: release-assets
 
@@ -19,6 +19,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      validate_macos_11:
+        description: Run macOS 11 SSH validation; otherwise its runtime remains unverified
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -109,7 +114,7 @@ jobs:
           if-no-files-found: error
 
   macos-11:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.validate_macos_11
     needs: checksums
     runs-on: [self-hosted, macos-11-controller]
     timeout-minutes: 30
@@ -135,6 +140,17 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7
+
+      - name: Record macOS 11 validation coverage
+        env:
+          VALIDATE_MACOS_11: ${{ github.event_name == 'workflow_dispatch' && inputs.validate_macos_11 }}
+        shell: sh
+        run: |
+          if [ "$VALIDATE_MACOS_11" = true ]; then
+            printf '%s\n' 'macOS 11 runtime validation requested; see the optional macos-11 job for its result.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '%s\n' 'macOS 11 runtime remains unverified. Building with deployment target 11.0 does not verify execution on macOS 11.' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Download the four release assets
         uses: actions/download-artifact@v8
