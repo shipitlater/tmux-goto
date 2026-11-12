@@ -180,6 +180,8 @@ struct State {
     pending: Vec<Event>,
     #[cfg(test)]
     idle_delays: Vec<Duration>,
+    #[cfg(test)]
+    wait_timeouts: Vec<Duration>,
 }
 
 /// Raw-mode owner for one picker.
@@ -332,6 +334,8 @@ impl State {
             pending: Vec::new(),
             #[cfg(test)]
             idle_delays: Vec::new(),
+            #[cfg(test)]
+            wait_timeouts: Vec::new(),
         }
     }
 
@@ -592,6 +596,8 @@ impl State {
                 tv_sec: remaining.as_secs() as libc::time_t,
                 tv_usec: remaining.subsec_micros() as libc::suseconds_t,
             };
+            #[cfg(test)]
+            self.wait_timeouts.push(remaining);
             let rc = unsafe {
                 libc::select(
                     max_fd + 1,
@@ -2035,7 +2041,10 @@ mod tests {
         let elapsed = started.elapsed();
         assert!(ready.timed_out);
         assert!(elapsed >= Duration::from_millis(45), "{elapsed:?}");
-        assert!(elapsed < Duration::from_millis(150), "{elapsed:?}");
+        // The scheduler can resume us late; inspect the timeout given to select.
+        let timeouts = &terminal.state.wait_timeouts;
+        assert!(!timeouts.is_empty());
+        assert!(timeouts.iter().all(|timeout| *timeout <= IDLE_WAIT));
         assert!(terminal.idle_resolve_delays().is_empty());
         terminal.finish(false);
     }
