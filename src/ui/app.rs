@@ -2632,6 +2632,7 @@ mod tests {
             started.elapsed()
         );
         picker.write(b"[A");
+        let suffix_delay = started.elapsed();
         let caller_location = format!("Location: alpha:0.{caller_index}");
         let target_location = format!("Location: alpha:0.{target_index}");
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -2643,7 +2644,7 @@ mod tests {
             }
             if Instant::now() >= deadline {
                 panic!(
-                    "up did not return to the caller\n{}",
+                    "up did not return to the caller; suffix delay {suffix_delay:?}\n{}",
                     last_frame(&picker.text())
                 );
             }
