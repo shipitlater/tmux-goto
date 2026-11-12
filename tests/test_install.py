@@ -33,8 +33,8 @@ from tmux_goto.bell import (
     read_pending_bells,
 )
 from tmux_goto.launcher import modal_geometry
-from tmux_goto.hooks import collect_hook_targets, merge_hook_targets, run_hook_script
-from tmux_goto.tmux import TmuxError, socket_from_environ
+from tmux_goto.hooks import collect_hook_targets, merge_hook_targets
+from tmux_goto.tmux import TmuxError, read_server_pid, socket_from_environ
 from tmux_goto.tmux import MISSING_TARGET_MESSAGE, _tmux_quote, guard_worker_server, load_pane_records, run_tmux
 from tmux_goto.tree import build_tree_nodes, filter_tree_nodes
 
@@ -51,6 +51,18 @@ def run_server_command(command, context=None):
     )
     if result.returncode or result.stderr:
         raise TmuxError(result.stderr.removeprefix("tmux-goto: ").strip())
+
+
+def run_hook_script(socket_path, action, server_pid=None):
+    """Run lifecycle hook requests through the native wrapper."""
+    result = subprocess.run(
+        [str(ROOT / "goto-hooks"), action, "--socket", socket_path,
+         "--server-pid", server_pid or read_server_pid(socket_path)],
+        capture_output=True, text=True,
+    )
+    if result.returncode:
+        raise TmuxError(result.stderr.strip() or "could not manage Goto hooks")
+    return result.stdout.strip()
 
 
 def copy_plugin(dest: Path) -> None:
