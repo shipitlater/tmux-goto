@@ -48,7 +48,7 @@ from tmux_goto.bell import (
 from tmux_goto.tmux import MISSING_TARGET_MESSAGE, SWITCH_FAILED_MESSAGE, queue_picker_handoff
 
 
-SCRIPT = ROOT / "tmux-goto.py"
+SCRIPT = ROOT / "bin" / "tmux-goto"
 _ENV_KEYS = ("TMUX", "TMUX_PANE", "TMUX_TMPDIR")
 
 
@@ -338,7 +338,7 @@ class BellStateTest(unittest.TestCase):
         self._wait_until(lambda: status.exists() and picker not in self._pane_ids())
         self.assertEqual(status.read_text(), "0")
         self.assertEqual(self._client_pane(tty), origin)
-        self.assertNotIn("tmux-goto.py", self.tmux("list-keys", "-T", "prefix").stdout)
+        self.assertNotIn("bin/tmux-goto", self.tmux("list-keys", "-T", "prefix").stdout)
         self.assertEqual(self.tmux("show-hooks", "-g", "pane-bell").stdout, "pane-bell\n")
         records = self.tmux("show-options", "-s", "-F", "#{option_name}").stdout.splitlines()
         self.assertEqual(set(name for name in records if name.startswith("@goto-runtime-")), {
@@ -607,7 +607,7 @@ class BellStateTest(unittest.TestCase):
     def _start_direct_picker(self, tty, origin, session, window, wrapper=None, *, sole_window=False):
         self.tmux("set-option", "-g", "@goto-pane-name-option", "@pane_name")
         supervisor, status = (Path(self.tmp.name) / name for name in ("direct-supervisor.py", "direct-status"))
-        argv = [sys.executable, "-B", str(SCRIPT), "--socket", self.sock, "--client", tty,
+        argv = [str(SCRIPT), "--socket", self.sock, "--client", tty,
                 "--session", session, "--window", window, "--pane", origin]
         supervisor.write_text(
             "import os,pathlib,signal,subprocess\n"
@@ -815,19 +815,26 @@ class BellStateTest(unittest.TestCase):
         plugin, ready, release = (base / name for name in ("plugin", "open-ready", "open-release"))
         copy_plugin(plugin)
         self.addCleanup(release.touch)
-        entry = plugin / "tmux-goto.py"
-        barrier = (
-            "import pathlib, time\n"
-            "if len(sys.argv) > 1 and sys.argv[1] == 'open':\n"
-            f"    pathlib.Path({str(ready)!r}).write_text(str(os.getpid()))\n"
+        from test_install import REAL_TMUX
+        wrapper_dir = base / "open-wrapper"
+        wrapper_dir.mkdir()
+        wrapper = wrapper_dir / "tmux"
+        wrapper.write_text(
+            f"#!{sys.executable}\n"
+            "import os, pathlib, sys, time\n"
+            "if any('new-pane' in arg for arg in sys.argv[1:]):\n"
+            f"    pathlib.Path({str(ready)!r}).write_text(str(os.getppid()))\n"
             f"    while not pathlib.Path({str(release)!r}).exists(): time.sleep(0.01)\n"
+            f"os.execv({REAL_TMUX!r}, [{REAL_TMUX!r}, *sys.argv[1:]])\n"
         )
-        entry.write_text(entry.read_text().replace("from tmux_goto.cli import main", "from tmux_goto.cli import main\n" + barrier))
+        wrapper.chmod(0o755)
         env = self.env.copy()
         env["TMUX"] = f"{self.sock},{self.tmux('display-message', '-p', '#{pid}').stdout.strip()},0"
         self.tmux("set-option", "-g", "@goto-bell-sound", "off")
         installed = subprocess.run([str(plugin / "goto.tmux")], capture_output=True, text=True, env=env)
         self.assertEqual((installed.returncode, installed.stderr), (0, ""))
+        self.env["PATH"] = str(wrapper_dir) + os.pathsep + self.env["PATH"]
+        self.tmux("set-environment", "-g", "PATH", self.env["PATH"])
         return ready, release
 
     def test_prefix_open_keeps_its_caller_when_another_client_becomes_recent(self):
@@ -1544,8 +1551,6 @@ class BellStateTest(unittest.TestCase):
         return " ".join(
             [
                 "exec",
-                sys.executable,
-                "-B",
                 shlex.quote(str(SCRIPT)),
                 "--socket",
                 shlex.quote(self.sock),

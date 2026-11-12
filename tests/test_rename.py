@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from test_install import ServerCase
-from tmux_goto.cli import run_server_command
+from test_install import run_server_command
 from tmux_goto.tree import filter_tree_nodes
 from tmux_goto.ui.app import PickerApp
 from tmux_goto.ui.input import Key, Mouse

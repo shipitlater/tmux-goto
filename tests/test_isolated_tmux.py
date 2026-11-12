@@ -31,7 +31,7 @@ from tmux_goto.bell import read_pending_bells
 from tmux_goto.text import string_width
 
 
-SCRIPT = ROOT / "tmux-goto.py"
+SCRIPT = ROOT / "bin" / "tmux-goto"
 _ENV_KEYS = ("TMUX", "TMUX_PANE", "TMUX_TMPDIR")
 
 
@@ -431,8 +431,6 @@ class IsolatedTmuxPickerTest(unittest.TestCase):
         return " ".join(
             [
                 "exec",
-                sys.executable,
-                "-B",
                 shlex.quote(str(SCRIPT)),
                 "--socket",
                 shlex.quote(self.sock),

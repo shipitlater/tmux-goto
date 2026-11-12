@@ -5,8 +5,10 @@ Interactive navigation and picker for tmux sessions, windows, and panes.
 ## Requirements
 
 - tmux 3.8 or newer, with modal panes, `pane-bell`, and option iteration on the running server
-- Python 3.10 or newer, standard library only
 - a POSIX shell for the TPM entry point
+- the `bin/tmux-goto` binary matching the plugin's `VERSION`
+
+When that binary is missing or has a different version, the entry point also needs `git`, `curl`, and either `sha256sum` or `shasum` to download and verify the matching release. An installed matching binary runs without Python, Rust, or download tools. For local development, `sh scripts/build-local.sh` builds and places it using the pinned Rust toolchain.
 
 ## Install with TPM
 
@@ -37,21 +39,21 @@ Press `m` in normal mode to open the picker’s Goto Hooks menu. It applies to t
 
 Removal is a one-time operation, not a persistent disabled state. Reloading the plugin registers hooks again; a later picker handoff may prepare its internal close hooks. There is no deletion watcher, ownership history, or cancellation of other running jobs. Restarting the tmux server clears its in-memory registrations.
 
-The menu and plugin bootstrap use the independent `goto-hooks.py` script. It also runs directly from any working directory:
+The menu and plugin bootstrap call the binary's shared hook implementation. The `goto-hooks` wrapper also runs directly from any working directory:
 
 ```sh
-python3 -B /path/to/goto-hooks.py install --socket "$socket" --server-pid "$server_pid"
-python3 -B /path/to/goto-hooks.py remove --socket "$socket" --server-pid "$server_pid"
+/path/to/goto-hooks install --socket "$socket" --server-pid "$server_pid"
+/path/to/goto-hooks remove --socket "$socket" --server-pid "$server_pid"
 ```
 
 The script verifies the supplied server identity and changes only the reserved Goto hook names. Repeated operations use the same named entries. The script does not bind or unbind keys, delete plugin files, or act as a TPM removal callback.
 
 ## Direct execution
 
-Running `goto.tmux`, `goto-hooks.py`, or `tmux-goto.py` directly supports an install path that contains spaces or quotes. A socket path may contain commas, spaces, and quotes. Those paths are separate from the TPM limit above.
+Running `goto.tmux`, `goto-hooks`, or `bin/tmux-goto` directly supports an install path that contains spaces or quotes. A socket path may contain commas, spaces, and quotes. Those paths are separate from the TPM limit above.
 
 ```sh
-python3 -B /path/to/tmux-goto.py \
+/path/to/bin/tmux-goto \
   --socket "$socket" \
   --client "$tty" \
   --session "$session" \
@@ -110,7 +112,7 @@ This requires tmux's server option `focus-events on` and a terminal that deliver
 Set `@goto-bell-sound off` to skip new plugin audio requests. The plugin keeps native `bell-action`, `visual-bell`, and `monitor-bell` settings. To use only plugin audio, set `bell-action none` yourself. For an English diagnostic and a nonzero exit code on audio failure, run the internal command with the intended server's identity:
 
 ```sh
-python3 -B /path/to/tmux-goto.py sound --socket "$socket" --server-pid "$server_pid"
+/path/to/bin/tmux-goto sound --socket "$socket" --server-pid "$server_pid"
 ```
 
 Add `--pane '%123'` with the bell pane's ID to apply the same focus check to a direct audio request. Requests without a pane ID keep playing under the audio settings.
@@ -122,9 +124,16 @@ The bundled `sounds/bell.wav` was generated for tmux-goto without external sampl
 From this directory:
 
 ```sh
+sh scripts/build-local.sh
+cargo test --locked
+cargo test --release --locked
 python3 -m unittest discover -s tests
 sh -n goto.tmux
 ```
+
+Python 3.10 or newer is used by development fixtures and the retained Python regression baseline, not by the plugin runtime. The black-box integration tests require a built `bin/tmux-goto`; the release bootstrap test also requires the four validated assets and `SHA256SUMS` in `dist/`, or in `TMUX_GOTO_RELEASE_ASSETS`.
+
+The TPM upgrade test additionally requires `TMUX_GOTO_PREVIOUS_ASSETS` pointing to a different validated release. It uses those actual bytes with a loopback HTTPS fixture and the real TPM loader, updater, and cleaner. Without that variable the upgrade test is explicitly skipped.
 
 The tests create owned temporary servers with explicit `-S` sockets and use fake audio players or disable plugin audio. They do not use your running server or personal tmux configuration.
 

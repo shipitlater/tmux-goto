@@ -32,7 +32,6 @@ from tmux_goto.bell import (
     bell_pane_ids, cleanup_orphan_bells,
     read_pending_bells,
 )
-from tmux_goto.cli import run_server_command
 from tmux_goto.launcher import modal_geometry
 from tmux_goto.hooks import collect_hook_targets, merge_hook_targets, run_hook_script
 from tmux_goto.tmux import TmuxError, socket_from_environ
@@ -42,6 +41,16 @@ from tmux_goto.tree import build_tree_nodes, filter_tree_nodes
 
 REAL_TMUX = shutil.which("tmux")
 _ENV_KEYS = ("TMUX", "TMUX_PANE", "TMUX_TMPDIR")
+
+
+def run_server_command(command, context=None):
+    """Run lifecycle requests in the actual Rust executable."""
+    result = subprocess.run(
+        [str(ROOT / "bin" / "tmux-goto"), command, *(context or ())],
+        capture_output=True, text=True,
+    )
+    if result.returncode or result.stderr:
+        raise TmuxError(result.stderr.removeprefix("tmux-goto: ").strip())
 
 
 def copy_plugin(dest: Path) -> None:
@@ -55,6 +64,13 @@ def copy_plugin(dest: Path) -> None:
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
     shutil.copytree(ROOT / "sounds", dest / "sounds")
+    shutil.copy2(ROOT / "VERSION", dest / "VERSION")
+    shutil.copy2(ROOT / "goto-hooks", dest / "goto-hooks")
+    (dest / "scripts").mkdir()
+    for name in ("bootstrap-binary.sh", "place-binary.sh"):
+        shutil.copy2(ROOT / "scripts" / name, dest / "scripts" / name)
+    (dest / "bin").mkdir()
+    shutil.copy2(ROOT / "bin" / "tmux-goto", dest / "bin" / "tmux-goto")
     os.chmod(dest / "goto.tmux", 0o755)
 
 
@@ -355,7 +371,7 @@ class LifecycleIdentityTest(ServerCase):
         env["PATH"] = str(case) + os.pathsep + env["PATH"]
         argv = [str(ROOT / "goto.tmux")]
         if command != "install":
-            argv = [sys.executable, "-B", str(ROOT / "tmux-goto.py"), command]
+            argv = [str(ROOT / "bin/tmux-goto"), command]
         worker = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
 
         def stop_worker():
@@ -446,7 +462,7 @@ class InstallServerTest(ServerCase):
         self.assertEqual(self.tmux("list-clients", "-F", "#{pane_id}").stdout.strip(), pane)
         run_hook_script(self.sock, "remove")
         self.assertIn("user-binding", self.tmux("list-keys", "-T", "prefix", "g").stdout)
-        self.assertIn("tmux-goto.py", self.tmux("list-keys", "-T", "prefix", "h", check=False).stdout)
+        self.assertIn("bin/tmux-goto", self.tmux("list-keys", "-T", "prefix", "h", check=False).stdout)
         self.assertIn("[user]", self.tmux("show-hooks", "-w", "-t", pane, "pane-bell").stdout)
         self.assertNotIn("@goto-runtime-", self.tmux("show-options", "-s").stdout)
         self.tmux("set-hook", "-g", "pane-bell[tmux-goto]", "display-message foreign-hook")
@@ -486,19 +502,19 @@ class InstallServerTest(ServerCase):
         run_server_command("install")
         run_server_command("install")
         listed = self.tmux("list-keys", "-T", "prefix").stdout
-        self.assertEqual(listed.count("tmux-goto.py"), 1)
+        self.assertEqual(listed.count("bin/tmux-goto"), 1)
         self.assertEqual(listed.count(" open"), 1)
         tab = self.tmux("list-keys", "-T", "prefix", "Tab").stdout
         self.assertIn("run-shell", tab)
-        self.assertIn("-B", tab)
+        self.assertNotIn("python", tab)
         self.assertNotIn("switch-mode", tab)
-        self.assertNotIn("tmux-goto.py", self.tmux("list-keys", "-T", "root").stdout)
+        self.assertNotIn("bin/tmux-goto", self.tmux("list-keys", "-T", "root").stdout)
         self.assertEqual(self.tmux("show-options", "-gqv", "@goto-runtime-key").stdout, "")
         self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-key").stdout, "")
         recorded = self.tmux("show-options", "-sqv", "@goto-runtime-command").stdout
         live = self.tmux("list-keys", "-T", "prefix", "-F", "#{key_command}", "Tab").stdout
         self.assertEqual(recorded, "")
-        self.assertIn("tmux-goto.py", live)
+        self.assertIn("bin/tmux-goto", live)
         self._assert_installed_hooks_once()
         self.assertEqual(self.tmux("show-options", "-wqv", "@goto-feature-probe").stdout, "")
         self.assertEqual(self._pane_ids(), before_panes)
@@ -508,28 +524,28 @@ class InstallServerTest(ServerCase):
         self.tmux("set-option", "-g", "@goto-key", "g")
         run_server_command("install")
         self.assertIn(
-            "tmux-goto.py",
+            "bin/tmux-goto",
             self.tmux("list-keys", "-T", "prefix", "Tab", check=False).stdout,
         )
-        self.assertIn("tmux-goto.py", self.tmux("list-keys", "-T", "prefix", "g").stdout)
-        self.assertEqual(self.tmux("list-keys", "-T", "prefix").stdout.count("tmux-goto.py"), 2)
+        self.assertIn("bin/tmux-goto", self.tmux("list-keys", "-T", "prefix", "g").stdout)
+        self.assertEqual(self.tmux("list-keys", "-T", "prefix").stdout.count("bin/tmux-goto"), 2)
 
         self.tmux("set-option", "-g", "@goto-key", "NotAKey")
         with self.assertRaises(TmuxError):
             run_server_command("install")
-        self.assertIn("tmux-goto.py", self.tmux("list-keys", "-T", "prefix", "g").stdout)
+        self.assertIn("bin/tmux-goto", self.tmux("list-keys", "-T", "prefix", "g").stdout)
 
         self.tmux("set-option", "-g", "@goto-key", "g")
         self.tmux("set-option", "-g", "@goto-window-name-option", "window_name")
-        with self.assertRaises(ConfigError):
+        with self.assertRaises(TmuxError):
             run_server_command("install")
-        self.assertIn("tmux-goto.py", self.tmux("list-keys", "-T", "prefix", "g").stdout)
+        self.assertIn("bin/tmux-goto", self.tmux("list-keys", "-T", "prefix", "g").stdout)
         self.tmux("set-option", "-gu", "@goto-window-name-option")
 
         self.tmux("set-option", "-g", "@goto-key", "")
         run_server_command("install")
         self.assertIn(
-            "tmux-goto.py",
+            "bin/tmux-goto",
             self.tmux("list-keys", "-T", "prefix", "g", check=False).stdout,
         )
         self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-key").stdout, "")
@@ -540,7 +556,7 @@ class InstallServerTest(ServerCase):
         self.tmux("set-option", "-g", "@goto-bell-sound", "maybe")
         self.tmux("set-option", "-g", "@goto-bell-sound-file", "relative.wav")
         run_server_command("install")
-        self.assertIn("tmux-goto.py", self.tmux("list-keys", "-T", "prefix", "Tab").stdout)
+        self.assertIn("bin/tmux-goto", self.tmux("list-keys", "-T", "prefix", "Tab").stdout)
         with self.assertRaises(ConfigError):
             load_playback_audio(self.sock)
 
@@ -590,7 +606,7 @@ class InstallServerTest(ServerCase):
         self.assertIn("modal", str(caught.exception))
         tab = self.tmux("list-keys", "-T", "prefix", "Tab").stdout
         self.assertIn("switch-mode", tab)
-        self.assertNotIn("tmux-goto.py", tab)
+        self.assertNotIn("bin/tmux-goto", tab)
         self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-key").stdout, "")
         self._assert_hooks_not_installed()
 
@@ -729,7 +745,7 @@ class InstallServerTest(ServerCase):
     def test_invalid_key_keeps_the_binding_without_status_or_view_mode(self):
         run_server_command("install")
         previous = self.tmux("list-keys", "-T", "prefix", "Tab").stdout
-        self.assertIn("tmux-goto.py", previous)
+        self.assertIn("bin/tmux-goto", previous)
         self._attach(80, 24)
         conf = Path(self.tmp.name) / "invalid-key.conf"
         conf.write_text(
@@ -752,7 +768,7 @@ class InstallServerTest(ServerCase):
         self.assertEqual(direct.returncode, 0, direct.stderr)
         self.assertIn("tmux-goto: invalid @goto-key", direct.stderr)
         installed = subprocess.run(
-            [sys.executable, "-B", str(ROOT / "tmux-goto.py"), "install"],
+            [str(ROOT / "bin/tmux-goto"), "install"],
             capture_output=True,
             text=True,
             env=self.env,
@@ -760,7 +776,7 @@ class InstallServerTest(ServerCase):
         self.assertEqual(installed.returncode, 1, installed.stderr)
         self.assertIn("tmux-goto: invalid @goto-key", installed.stderr)
         finished = subprocess.run(
-            [sys.executable, "-B", str(ROOT / "tmux-goto.py"), "finish-install"],
+            [str(ROOT / "bin/tmux-goto"), "finish-install"],
             capture_output=True,
             text=True,
             env=self.env,
@@ -789,7 +805,7 @@ class InstallServerTest(ServerCase):
             self._restore_path()
         self.assertEqual(direct.returncode, 0, direct.stderr)
         self.assertIn("tmux-goto: tmux server does not support modal panes", direct.stderr)
-        self.assertNotIn("tmux-goto.py", self.tmux("list-keys", "-T", "prefix", "Tab").stdout)
+        self.assertNotIn("bin/tmux-goto", self.tmux("list-keys", "-T", "prefix", "Tab").stdout)
         self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-key").stdout, "")
         self.assertEqual(self.tmux("list-sessions", "-F", "#{session_id}").stdout, "$0\n")
         self.assertEqual(self.tmux("display-message", "-p", "#{pane_mode}").stdout.strip(), "")
@@ -817,7 +833,7 @@ class InstallServerTest(ServerCase):
             self._restore_path()
         self.assertEqual(direct.returncode, 0, direct.stderr)
         self.assertIn("tmux-goto: tmux server does not support pane-bell", direct.stderr)
-        self.assertNotIn("tmux-goto.py", self.tmux("list-keys", "-T", "prefix", "Tab").stdout)
+        self.assertNotIn("bin/tmux-goto", self.tmux("list-keys", "-T", "prefix", "Tab").stdout)
         self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-key").stdout, "")
         self.assertEqual(self.tmux("list-sessions", "-F", "#{session_id}").stdout, "$0\n")
         self.assertEqual(self.tmux("display-message", "-p", "#{pane_mode}").stdout.strip(), "")
@@ -846,7 +862,7 @@ class InstallServerTest(ServerCase):
             self._restore_path()
         self.assertEqual(direct.returncode, 0, direct.stderr)
         self.assertIn("tmux-goto: tmux server does not support option iteration", direct.stderr)
-        self.assertNotIn("tmux-goto.py", self.tmux("list-keys", "-T", "prefix", "Tab").stdout)
+        self.assertNotIn("bin/tmux-goto", self.tmux("list-keys", "-T", "prefix", "Tab").stdout)
         self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-key").stdout, "")
         self.assertEqual(self.tmux("show-options", "-wqv", "@goto-feature-probe", check=False).stdout.strip(), "")
         self.assertEqual(self.tmux("list-sessions", "-F", "#{session_id}").stdout, "$0\n")
@@ -935,9 +951,7 @@ class QuotedPathTest(ServerCase):
         command = " ".join(
             [
                 "exec",
-                sys.executable,
-                "-B",
-                shlex.quote(str(plugin / "tmux-goto.py")),
+                shlex.quote(str(plugin / "bin/tmux-goto")),
                 "--socket",
                 shlex.quote(self.sock),
                 "--client",
@@ -1080,7 +1094,7 @@ class TpmLoaderTest(ServerCase):
         os.write(self.master, b"\x02\t")
         modal = self._wait_modal()
         self._wait_capture(modal, "j/k: row")
-        self.assertEqual(self.tmux("list-keys", "-T", "prefix").stdout.count("tmux-goto.py"), 1)
+        self.assertEqual(self.tmux("list-keys", "-T", "prefix").stdout.count("bin/tmux-goto"), 1)
 
     def test_tpm_installs_cleans_and_reinstalls_the_working_plugin(self):
         base = Path(self.tmp.name)
@@ -1144,8 +1158,8 @@ class TpmLoaderTest(ServerCase):
     def _source_tpm(self, conf):
         self.tmux("source-file", str(conf))
         self._wait_until(
-            lambda: "tmux-goto.py" in self.tmux("list-keys", "-T", "prefix", "Tab", check=False).stdout
-            and self.tmux("list-keys", "-T", "prefix").stdout.count("tmux-goto.py") == 1,
+            lambda: "bin/tmux-goto" in self.tmux("list-keys", "-T", "prefix", "Tab", check=False).stdout
+            and self.tmux("list-keys", "-T", "prefix").stdout.count("bin/tmux-goto") == 1,
             timeout=15,
         )
 
@@ -1193,7 +1207,7 @@ class ConfigStartTest(ServerCase):
 
     def _assert_default_binding_and_no_ownership(self):
         tab = self.tmux("list-keys", "-T", "prefix", "Tab").stdout
-        self.assertNotIn("tmux-goto.py", tab)
+        self.assertNotIn("bin/tmux-goto", tab)
         self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-key").stdout, "")
         self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-command").stdout, "")
 
@@ -1222,7 +1236,7 @@ class ConfigStartTest(ServerCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertLess(elapsed, 2.5)
         self._wait_until(
-            lambda: "tmux-goto.py" in self.tmux("list-keys", "-T", "prefix", "Tab", check=False).stdout,
+            lambda: "bin/tmux-goto" in self.tmux("list-keys", "-T", "prefix", "Tab", check=False).stdout,
             timeout=5,
         )
         self._assert_first_user_session()
@@ -1238,7 +1252,7 @@ class ConfigStartTest(ServerCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self._wait_until(
-            lambda: "tmux-goto.py" in self.tmux("list-keys", "-T", "prefix", "Tab", check=False).stdout
+            lambda: "bin/tmux-goto" in self.tmux("list-keys", "-T", "prefix", "Tab", check=False).stdout
         )
         self._attach(120, 40)
         os.write(self.master, b"\x02\t")
@@ -1277,7 +1291,7 @@ class ConfigStartTest(ServerCase):
         worker_env["PATH"] = str(bin_dir) + os.pathsep + worker_env["PATH"]
         worker_env["TMUX"] = f"{self.sock},{pid},0"
         worker = subprocess.Popen(
-            [sys.executable, "-B", str(ROOT / "tmux-goto.py"), "finish-install"],
+            [str(ROOT / "bin/tmux-goto"), "finish-install"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=worker_env, start_new_session=True,
         )
         self.addCleanup(self._stop_worker, worker)
@@ -1307,7 +1321,7 @@ class ConfigStartTest(ServerCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self._wait_until(
-            lambda: "tmux-goto.py" in self.tmux("list-keys", "-T", "prefix", "Tab", check=False).stdout,
+            lambda: "bin/tmux-goto" in self.tmux("list-keys", "-T", "prefix", "Tab", check=False).stdout,
             timeout=5,
         )
         self._assert_first_user_session()
@@ -1347,60 +1361,47 @@ class ConfigStartTest(ServerCase):
         self._assert_not_view_mode()
         self._assert_default_binding_and_no_ownership()
 
-    def test_missing_python_does_not_install_or_enter_view_mode(self):
-        bin_dir = Path(self.tmp.name) / "bin"
+    def test_expected_binary_installs_without_python_or_download_tools(self):
+        bin_dir = Path(self.tmp.name) / "runtime"
         bin_dir.mkdir()
-        os.symlink(REAL_TMUX, bin_dir / "tmux")
-        os.symlink("/usr/bin/dirname", bin_dir / "dirname")
-        self.env["PATH"] = os.pathsep.join((str(bin_dir), "/bin"))
-        result, elapsed = self._start_config(
+        for name in ("sh", "tmux", "dirname", "cat", "cmp", "mkdir", "mv", "rm",
+                     "rmdir", "ps", "awk", "sed", "sleep", "date", "od", "tr", "stat", "ls"):
+            (bin_dir / name).symlink_to(shutil.which(name))
+        self.env["PATH"] = str(bin_dir)
+        for name in ("python3", "cargo", "rustc", "curl", "git"):
+            self.assertIsNone(shutil.which(name, path=self.env["PATH"]))
+        result, _ = self._start_config(
             self._discarded(str(ROOT / "goto.tmux"))
             + "new-session -d -s alpha -x 80 -y 24 -- sleep 600\n"
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertLess(elapsed, 2.5)
         self._assert_first_user_session()
-        self._assert_default_binding_and_no_ownership()
+        self._wait_until(lambda: "bin/tmux-goto" in self.tmux(
+            "list-keys", "-T", "prefix", "Tab", check=False).stdout)
         direct = self._run_goto_directly()
-        self.assertEqual(direct.returncode, 0, direct.stderr)
-        self.assertIn("tmux-goto: Python 3.10 or newer is required", direct.stderr)
+        self.assertEqual((direct.returncode, direct.stderr), (0, ""))
         self._assert_no_status_announcement("tmux-goto:")
         self._assert_not_view_mode()
-        self._assert_default_binding_and_no_ownership()
 
-    def test_python_older_than_3_10_does_not_install_or_enter_view_mode(self):
+    def test_python_stub_does_not_affect_rust_install(self):
         bin_dir = Path(self.tmp.name) / "bin"
         bin_dir.mkdir()
-        os.symlink(REAL_TMUX, bin_dir / "tmux")
-        os.symlink("/usr/bin/dirname", bin_dir / "dirname")
         stub = bin_dir / "python3"
-        stub.write_text(
-            "#!/bin/sh\n"
-            "if [ \"$1\" = \"-B\" ] && [ \"$2\" = \"-c\" ]; then\n"
-            "  printf '%s\\n' '3.9'\n"
-            "  exit 0\n"
-            "fi\n"
-            "echo 'python stub must not install' >&2\n"
-            "exit 1\n"
-        )
+        marker = bin_dir / "python-was-called"
+        stub.write_text(f"#!/bin/sh\necho called > '{marker}'\nexit 1\n")
         stub.chmod(0o755)
-        self.env["PATH"] = os.pathsep.join((str(bin_dir), "/bin"))
-        result, elapsed = self._start_config(
+        self.env["PATH"] = str(bin_dir) + os.pathsep + self.env["PATH"]
+        result, _ = self._start_config(
             self._discarded(str(ROOT / "goto.tmux"))
             + "new-session -d -s alpha -x 80 -y 24 -- sleep 600\n"
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertLess(elapsed, 2.5)
-        self._assert_first_user_session()
-        self._assert_default_binding_and_no_ownership()
-        direct = self._run_goto_directly()
-        self.assertEqual(direct.returncode, 0, direct.stderr)
-        self.assertIn("tmux-goto: Python 3.10 or newer is required", direct.stderr)
-        self.assertNotIn("python stub must not install", direct.stderr)
-        self._assert_no_status_announcement("tmux-goto:")
+        self._wait_until(lambda: "bin/tmux-goto" in self.tmux(
+            "list-keys", "-T", "prefix", "Tab", check=False).stdout)
+        self._wait_until(lambda: "[tmux-goto]" in self.tmux("show-hooks", "-gw", "pane-bell").stdout)
+        self.assertFalse(marker.exists())
+        self._assert_installed_hooks_once()
         self._assert_not_view_mode()
-        self._assert_default_binding_and_no_ownership()
-        self.assertEqual(self.tmux("show-hooks", "-gw", "pane-bell").stdout, "pane-bell\n")
 
 
 class HookLifecycleTest(ServerCase):
@@ -1474,7 +1475,7 @@ class HookLifecycleTest(ServerCase):
             self.assertNotIn("[tmux-goto]", local)
             self.assertEqual(self.tmux("show-options", "-Hp", "-t", pane_id, "pane-exited").stdout, "pane-exited\n")
             self.assertIn("session-user", self.tmux("show-hooks", "-t", session_id, "client-attached").stdout)
-            self.assertIn("tmux-goto.py", self.tmux("list-keys", "-T", "prefix", "Tab").stdout)
+            self.assertIn("bin/tmux-goto", self.tmux("list-keys", "-T", "prefix", "Tab").stdout)
             run_hook_script(self.sock, "install")
             self._assert_installed_hooks_once()
 
@@ -1696,7 +1697,7 @@ class HookLifecycleTest(ServerCase):
         self.assertEqual(self.tmux("show-options", "-sqv", "@goto-runtime-key").stdout, "")
         run_server_command("install")
         self._assert_installed_hooks_once()
-        self.assertEqual(self.tmux("list-keys", "-T", "prefix").stdout.count("tmux-goto.py"), 1)
+        self.assertEqual(self.tmux("list-keys", "-T", "prefix").stdout.count("bin/tmux-goto"), 1)
 
         subprocess.run(
             ["tmux", "-S", self.sock, "kill-server"],
@@ -1736,7 +1737,7 @@ class HookLifecycleTest(ServerCase):
         self.assertNotIn("@goto-bell-", self.tmux("show-options", "-s").stdout)
         run_server_command("install")
         self._assert_installed_hooks_once()
-        self.assertEqual(self.tmux("list-keys", "-T", "prefix").stdout.count("tmux-goto.py"), 1)
+        self.assertEqual(self.tmux("list-keys", "-T", "prefix").stdout.count("bin/tmux-goto"), 1)
 
 
 if __name__ == "__main__":

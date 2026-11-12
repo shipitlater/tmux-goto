@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from test_install import ROOT, ServerCase, copy_plugin
-from tmux_goto.cli import run_server_command
+from test_install import run_server_command
 from tmux_goto.ui.app import PickerApp
 from tmux_goto.ui.input import Key, Mouse
 from test_picker_ui import app_from_fixture
@@ -64,7 +64,7 @@ class HookControlsServerTest(ServerCase):
         pid = self._format(pane, "#{pid}")
         for action in ("install", "install", "remove", "remove", "install"):
             result = subprocess.run(
-                [sys.executable, "-B", str(plugin / "goto-hooks.py"), action,
+                [str(plugin / "goto-hooks"), action,
                  "--socket", self.sock, "--server-pid", pid],
                 cwd="/", env=self.env, capture_output=True, text=True,
             )
@@ -86,7 +86,7 @@ class HookControlsServerTest(ServerCase):
         before = self.tmux("show-options", "-s").stdout
         hook = self.tmux("show-hooks", "-g", "pane-bell").stdout
         result = subprocess.run(
-            [sys.executable, "-B", str(ROOT / "goto-hooks.py"), "remove",
+            [str(ROOT / "goto-hooks"), "remove",
              "--socket", self.sock, "--server-pid", "0"],
             capture_output=True, text=True, env=self.env,
         )
@@ -105,7 +105,7 @@ class HookControlsServerTest(ServerCase):
         self.tmux("send-keys", "-t", modal, "r")
         self._wait_capture(modal, "Goto hooks removed on this server.")
         self._assert_hooks_not_installed()
-        self.assertIn("tmux-goto.py", self.tmux("list-keys", "-T", "prefix", "Tab").stdout)
+        self.assertIn("bin/tmux-goto", self.tmux("list-keys", "-T", "prefix", "Tab").stdout)
         self.tmux("send-keys", "-t", modal, "Escape")
         returned = self._wait_capture(modal, "j/k: row")
         self.assertEqual(initial, returned)

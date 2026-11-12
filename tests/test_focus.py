@@ -12,7 +12,7 @@ from test_install import ServerCase
 from tmux_goto.bell import read_pending_bells
 from tmux_goto.focus import FOCUS_PREFIX, pane_has_focused_client
 from tmux_goto.hooks import install_hooks, remove_hooks
-from tmux_goto.cli import run_server_command
+from test_install import run_server_command
 
 
 class FocusedClientTest(ServerCase):

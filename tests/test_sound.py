@@ -331,28 +331,28 @@ class AudioHookTest(ServerCase):
         self.audio.write_bytes(BUNDLED_SOUND.read_bytes())
         self.plugin = self.base / "plugin ' \" \\n\\t\\101\\u0041 $MARK${MARK} ~ #{pid} ##{pid} #(printf x) `printf x` $(printf x);,"
         copy_plugin(self.plugin)
-        entry = self.plugin / "tmux-goto.py"
-        entry.write_text(entry.read_text().replace(
-            "from tmux_goto.cli import main",
-            "from tmux_goto import sound\nsound.platform.system = lambda: 'Linux'\nfrom tmux_goto.cli import main",
-        ).replace(
-            "sys.exit(main())",
-            "code = main()\n"
-            "    if len(sys.argv) > 1 and sys.argv[1] == 'sound':\n"
-            "        import json\n"
-            "        fd = os.open(os.environ['SOUND_REQUESTS'], os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)\n"
-            "        os.write(fd, (json.dumps({'code': code, 'argv': sys.argv[1:]}) + '\\n').encode())\n"
-            "        os.close(fd)\n"
-            "    sys.exit(code)",
-        ))
+        # Observe completed CLI requests without replacing Rust sound behavior.
+        self.native = self.plugin / "native-tmux-goto"
+        shutil.copy2(self.plugin / "bin" / "tmux-goto", self.native)
+        self.observer = (
+            f"#!{sys.executable}\n"
+            "import json, os, subprocess, sys\n"
+            f"result = subprocess.run([{str(self.native)!r}, *sys.argv[1:]])\n"
+            "if len(sys.argv) > 1 and sys.argv[1] == 'sound':\n"
+            "    fd = os.open(os.environ['SOUND_REQUESTS'], os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)\n"
+            "    os.write(fd, (json.dumps({'code': result.returncode, 'argv': sys.argv[1:]}) + '\\n').encode())\n"
+            "    os.close(fd)\n"
+            "sys.exit(result.returncode)\n"
+        )
         self.env.update(
             HOME=str(self.base), TMPDIR=str(self.base),
             PATH=str(self.bin) + os.pathsep + self.env["PATH"],
             FAKE_CONTROL=str(self.control), FAKE_LOG=str(self.log),
             SOUND_SOCKET=self.sock, REAL_TMUX=shutil.which("tmux"), SOUND_REQUESTS=str(self.requests),
+            TMUX_GOTO_SOUND_SYSTEM="Linux",
             MARK="expanded",
         )
-        for name in ("HOME", "TMPDIR", "PATH", "FAKE_CONTROL", "FAKE_LOG", "SOUND_SOCKET", "REAL_TMUX", "SOUND_REQUESTS", "MARK"):
+        for name in ("HOME", "TMPDIR", "PATH", "FAKE_CONTROL", "FAKE_LOG", "SOUND_SOCKET", "REAL_TMUX", "SOUND_REQUESTS", "MARK", "TMUX_GOTO_SOUND_SYSTEM"):
             self.tmux("set-environment", "-g", name, self.env[name])
         self.pid = self.tmux("display-message", "-p", "#{pid}").stdout.strip()
         self.server_pids = {self.pid}
@@ -394,15 +394,19 @@ class AudioHookTest(ServerCase):
             self._wait_until(remove_owned_lock, timeout=3)
 
     def _install(self):
+        shutil.copy2(self.native, self.plugin / "bin" / "tmux-goto")
         result = subprocess.run(
             [str(self.plugin / "goto.tmux")],
             capture_output=True, text=True, env=self.env,
         )
         self.assertEqual((result.returncode, result.stderr), (0, ""))
+        entry = self.plugin / "bin" / "tmux-goto"
+        entry.write_text(self.observer)
+        entry.chmod(0o755)
 
     def _sound(self, pid=None):
         return subprocess.run(
-            [sys.executable, "-B", str(self.plugin / "tmux-goto.py"), "sound",
+            [str(self.plugin / "bin" / "tmux-goto"), "sound",
              "--socket", self.sock, "--server-pid", self.pid if pid is None else pid],
             capture_output=True, text=True, env=self.env, timeout=3,
         )
@@ -482,7 +486,7 @@ class AudioHookTest(ServerCase):
 
         release.unlink()
         direct = subprocess.Popen(
-            [sys.executable, "-B", str(self.plugin / "tmux-goto.py"), "sound",
+            [str(self.plugin / "bin" / "tmux-goto"), "sound",
              "--socket", self.sock, "--server-pid", self.pid],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, env=self.env,
@@ -603,7 +607,7 @@ class AudioHookTest(ServerCase):
 
         def start(connection):
             worker = subprocess.Popen(
-                [sys.executable, "-B", str(self.plugin / "tmux-goto.py"), "sound",
+                [str(self.plugin / "bin" / "tmux-goto"), "sound",
                  "--socket", connection, "--server-pid", self.pid],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 cwd=socket_root, env=self.env,
@@ -741,7 +745,7 @@ class AudioHookTest(ServerCase):
         self.env["TMUX"] = self._server_tmux_env()
         self.assertNotIn("@goto-runtime-", self.tmux("show-options", "-s").stdout)
         self.assertFalse(read_pending_bells(self.sock))
-        for name in ("HOME", "TMPDIR", "PATH", "FAKE_CONTROL", "FAKE_LOG", "SOUND_SOCKET", "REAL_TMUX", "SOUND_REQUESTS", "MARK"):
+        for name in ("HOME", "TMPDIR", "PATH", "FAKE_CONTROL", "FAKE_LOG", "SOUND_SOCKET", "REAL_TMUX", "SOUND_REQUESTS", "MARK", "TMUX_GOTO_SOUND_SYSTEM"):
             self.tmux("set-environment", "-g", name, self.env[name])
         self.tmux("set-option", "-g", "@goto-bell-sound", "on")
         self.tmux("set-option", "-g", "@goto-bell-sound-file", str(self.audio))
@@ -760,7 +764,7 @@ class AudioHookTest(ServerCase):
         self._wait_until(lambda: picker not in self._pane_ids())
         self._wait_until(lambda: not process_exists(player_pid), timeout=11)
         self.assertIn(fresh, read_pending_bells(self.sock))
-        self.assertIn("tmux-goto.py", self.tmux("list-keys", "-T", "prefix", "Tab").stdout)
+        self.assertIn("bin/tmux-goto", self.tmux("list-keys", "-T", "prefix", "Tab").stdout)
         for line in installed.splitlines():
             if line.startswith("@goto-runtime-"):
                 self.assertIn(line, self.tmux("show-options", "-s").stdout)

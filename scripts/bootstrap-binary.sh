@@ -35,7 +35,7 @@
 # Any failure exits 0 with one English line on stderr and keeps the previous
 # bin/tmux-goto. Success exits 0 and writes nothing to stdout. Placer statuses
 # 10, 11, and 13 already wrote the line. Status 14 keeps the placed bytes and
-# adds no second line. goto.tmux does not call this script.
+# adds no second line. goto.tmux delegates to this script.
 
 set -eu
 
