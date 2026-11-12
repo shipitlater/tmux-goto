@@ -2565,13 +2565,33 @@ mod tests {
         assert!(tmux.status.success());
         let real = String::from_utf8(tmux.stdout).unwrap();
         let real = real.trim();
-        let script = format!("#!/bin/sh\nsleep {delay}\nexec {real} \"$@\"\n");
+        let script = format!("#!/bin/sh\n/bin/sleep {delay}\nexec {real} \"$@\"\n");
         let path = dir.join("tmux");
         fs::write(&path, script).unwrap();
         let mut permissions = fs::metadata(&path).unwrap().permissions();
         permissions.set_mode(0o755);
         fs::set_permissions(&path, permissions).unwrap();
         (dir, path)
+    }
+
+    #[test]
+    fn delayed_tmux_wrapper_works_with_its_restricted_path() {
+        let (dir, wrapper) = delay_dir("0.08");
+        let started = Instant::now();
+        let output = Command::new(wrapper)
+            .env("PATH", &dir)
+            .arg("-V")
+            .output()
+            .unwrap();
+        let elapsed = started.elapsed();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(output.status.success());
+        assert!(
+            output.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(elapsed >= Duration::from_millis(80), "{elapsed:?}");
     }
 
     #[test]
