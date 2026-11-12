@@ -111,6 +111,11 @@ class TpmUpgradeTest(ServerCase):
         home.mkdir()
         (home / "config").mkdir()
         plugins.mkdir()
+        kept_plugin = plugins / "kept-plugin"
+        kept_plugin.mkdir()
+        (kept_plugin / "sentinel").write_text("other plugin state\n")
+        subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "init", "-q", str(kept_plugin)],
+                       check=True, capture_output=True)
         copy_plugin(upstream)
         shutil.rmtree(upstream / "bin")
         (upstream / ".gitignore").write_text("bin/\n")
@@ -150,7 +155,8 @@ class TpmUpgradeTest(ServerCase):
         conf = home / ".tmux.conf"
 
         def configure(enabled):
-            lines = [f'set-environment -g TMUX_PLUGIN_MANAGER_PATH "{plugins}/"']
+            lines = [f'set-environment -g TMUX_PLUGIN_MANAGER_PATH "{plugins}/"',
+                     "set -g @plugin 'kept-plugin'"]
             if enabled:
                 lines.append(f"set -g @plugin '{canonical}'")
             lines.append(f'run-shell "{tpm / "tpm"}"')
@@ -210,6 +216,7 @@ class TpmUpgradeTest(ServerCase):
         configure(False)
         manager("clean_plugins")
         self.assertFalse(installed.exists())
+        self.assertEqual((kept_plugin / "sentinel").read_text(), "other plugin state\n")
         self.assertIn(str(installed), self.tmux("list-keys", "-T", "prefix", "Tab").stdout)
         self._assert_installed_hooks_once()
         pid = self._format("alpha:0", "#{pid}")
@@ -242,6 +249,7 @@ class TpmUpgradeTest(ServerCase):
         self.assertIn("user-key", self.tmux("list-keys", "-T", "prefix", "g").stdout)
         self.assertEqual(self.tmux("show-options", "-gqv", "@user-option").stdout, "kept\n")
         self.assertIn("[user]", self.tmux("show-hooks", "-g", "pane-bell").stdout)
+        self.assertEqual((kept_plugin / "sentinel").read_text(), "other plugin state\n")
         print(json.dumps({"tpm_commit": tpm_commit, "previous_version": old_version,
                           "version": version, "fixture_commits": [old_commit, new_commit],
                           "https_requests": len(server.paths)}), flush=True)
