@@ -34,7 +34,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             asset: tmux-goto-x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             asset: tmux-goto-aarch64-unknown-linux-gnu
