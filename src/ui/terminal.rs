@@ -28,7 +28,8 @@ pub const IDLE_WAIT: Duration = Duration::from_millis(50);
 pub const CHILD_GRACE: Duration = Duration::from_millis(250);
 
 const ENTER_SEQUENCE: &[u8] = b"\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h";
-const RESTORE_SEQUENCE: &[u8] = b"\x1b[?1006l\x1b[?1000l\x1b[?1049l\x1b[?25h";
+const RESTORE_INPUT_SEQUENCE: &[u8] = b"\x1b[?1006l\x1b[?1000l";
+const RESTORE_SCREEN_SEQUENCE: &[u8] = b"\x1b[?1049l\x1b[?25h";
 
 const QUIT_INT: u32 = 1;
 const QUIT_TERM: u32 = 2;
@@ -235,10 +236,11 @@ impl Terminal {
         self.state.end_raw(error)
     }
 
-    /// Restore the tty, stop reading picker stdin, and ignore SIGHUP.
+    /// Restore tty input, keep the last frame, and ignore SIGHUP.
     ///
     /// Later children inherit `SIG_IGN`. This does not kill a pane or switch
-    /// client. The cancellable executor stays active for the next command.
+    /// client. The screen is restored by finish if its pane is still open.
+    /// The cancellable executor stays active for the next command.
     pub fn begin_handoff(&mut self) {
         self.state.begin_handoff();
     }
@@ -400,6 +402,9 @@ impl State {
 
     fn restore(&mut self) {
         self.restore_tty();
+        if self.session_open {
+            self.write_bytes(RESTORE_SCREEN_SEQUENCE);
+        }
         self.restore_signals();
         self.session_open = false;
         self.watch_stdin = false;
@@ -413,7 +418,7 @@ impl State {
             return;
         }
         self.tty_raw = false;
-        self.write_bytes(RESTORE_SEQUENCE);
+        self.write_bytes(RESTORE_INPUT_SEQUENCE);
         if let Some(saved) = self.saved_termios.take() {
             unsafe {
                 let restored = libc::tcsetattr(self.stdin, libc::TCSAFLUSH, &saved);
@@ -500,6 +505,17 @@ impl State {
             }
             self.saved_signals.push(SavedSignal {
                 signal: libc::SIGWINCH,
+                action: previous,
+            });
+            // EOF can arrive before waitpid observes exit. Wake without a timeout.
+            action.sa_sigaction = handle_child as *const () as libc::sighandler_t;
+            action.sa_flags = libc::SA_NOCLDSTOP | libc::SA_RESTART;
+            let mut previous: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(libc::SIGCHLD, &action, &mut previous) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            self.saved_signals.push(SavedSignal {
+                signal: libc::SIGCHLD,
                 action: previous,
             });
         }
@@ -1001,6 +1017,20 @@ extern "C" fn handle_winch(_signal: libc::c_int) {
     poke_pipe();
 }
 
+extern "C" fn handle_child(_signal: libc::c_int) {
+    poke_pipe();
+}
+
+#[cfg(target_os = "macos")]
+fn errno_location() -> *mut libc::c_int {
+    unsafe { libc::__error() }
+}
+
+#[cfg(target_os = "linux")]
+fn errno_location() -> *mut libc::c_int {
+    unsafe { libc::__errno_location() }
+}
+
 fn poke_pipe() {
     let fd = PIPE_WRITE.load(Ordering::SeqCst);
     if fd < 0 {
@@ -1008,7 +1038,10 @@ fn poke_pipe() {
     }
     let byte = 1u8;
     unsafe {
+        let errno = errno_location();
+        let saved = *errno;
         libc::write(fd, &byte as *const u8 as *const libc::c_void, 1);
+        *errno = saved;
     }
 }
 
@@ -1512,6 +1545,7 @@ mod tests {
             handler_bits(libc::SIGTERM),
             handler_bits(libc::SIGHUP),
             handler_bits(libc::SIGWINCH),
+            handler_bits(libc::SIGCHLD),
         ];
         let before = termios_of(pty.slave_fd());
         let mut terminal = Terminal::from_fds(pty.slave_fd(), pty.slave_fd());
@@ -1523,10 +1557,15 @@ mod tests {
         assert_eq!(raw.c_lflag & libc::ICANON, 0);
         assert_eq!(raw.c_lflag & libc::ECHO, 0);
         assert_eq!(raw.c_lflag & libc::ISIG, 0);
-        for (signal, previous_handler) in
-            [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGWINCH]
-                .into_iter()
-                .zip(previous)
+        for (signal, previous_handler) in [
+            libc::SIGINT,
+            libc::SIGTERM,
+            libc::SIGHUP,
+            libc::SIGWINCH,
+            libc::SIGCHLD,
+        ]
+        .into_iter()
+        .zip(previous)
         {
             assert_ne!(handler_bits(signal), previous_handler, "signal {signal}");
         }
@@ -1536,10 +1575,15 @@ mod tests {
         terminal.restore();
         terminal.restore();
         assert!(same_termios(&termios_of(pty.slave_fd()), &before));
-        for (signal, previous_handler) in
-            [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGWINCH]
-                .into_iter()
-                .zip(previous)
+        for (signal, previous_handler) in [
+            libc::SIGINT,
+            libc::SIGTERM,
+            libc::SIGHUP,
+            libc::SIGWINCH,
+            libc::SIGCHLD,
+        ]
+        .into_iter()
+        .zip(previous)
         {
             assert_eq!(handler_bits(signal), previous_handler, "signal {signal}");
         }
@@ -1569,6 +1613,7 @@ mod tests {
         Sleep,
         Ignore,
         Flood,
+        ClosedPipes,
     }
 
     #[derive(Clone, Copy, Debug)]
@@ -1583,7 +1628,12 @@ mod tests {
     #[test]
     fn cancel_reaps_sleeping_ignored_and_flooding_children() {
         let _lock = test_lock();
-        for kind in [ChildKind::Sleep, ChildKind::Ignore, ChildKind::Flood] {
+        for kind in [
+            ChildKind::Sleep,
+            ChildKind::Ignore,
+            ChildKind::Flood,
+            ChildKind::ClosedPipes,
+        ] {
             for cancel in [
                 Cancel::CtrlC,
                 Cancel::Eof,
@@ -1742,6 +1792,9 @@ mod tests {
             ChildKind::Flood => format!(
                 "import os, signal, sys, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nopen({ready:?}, 'w').write(str(os.getpid()))\nchunk = b'x' * (64 * 1024)\nfor _ in range(8):\n    sys.stdout.buffer.write(chunk)\n    sys.stderr.buffer.write(chunk)\ntry:\n    sys.stdout.buffer.flush()\n    sys.stderr.buffer.flush()\nexcept BrokenPipeError:\n    pass\ntime.sleep(15)\n"
             ),
+            ChildKind::ClosedPipes => format!(
+                "import os, time\nos.close(1)\nos.close(2)\nopen({ready:?}, 'w').write(str(os.getpid()))\ntime.sleep(15)\n"
+            ),
         }
     }
 
@@ -1824,6 +1877,29 @@ mod tests {
 
     fn elapsed_at_least(started: Instant, millis: u64) -> bool {
         started.elapsed() >= Duration::from_millis(millis)
+    }
+
+    #[test]
+    fn child_exit_wakes_handoff_without_output_pipes() {
+        let _lock = test_lock();
+        let pty = PtyPair::open();
+        let mut terminal = Terminal::from_fds(pty.slave_fd(), pty.slave_fd());
+        terminal.setup().unwrap();
+        terminal.begin_handoff();
+        terminal.state.drain_signal_pipe();
+        let status = Command::new("/usr/bin/true")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let ready = terminal.wait(&[], IDLE_WAIT).unwrap();
+        assert!(ready.signal, "child exit did not wake the signal pipe");
+        let poll = terminal.poll_input(&[]).unwrap();
+        assert!(poll.quit.is_none());
+        assert!(!poll.redraw);
+        assert_eq!(terminal.finish(false), 0);
     }
 
     #[test]
@@ -2124,6 +2200,15 @@ mod tests {
         // raise returns after this thread's handler has run. A process-wide
         // kill can still be pending when the already-readable pipe wakes us.
         unsafe {
+            let errno = errno_location();
+            let saved = *errno;
+            *errno = libc::EDOM;
+            handle_child(libc::SIGCHLD);
+            let after = *errno;
+            *errno = saved;
+            assert_eq!(after, libc::EDOM, "signal handler changed errno");
+        }
+        unsafe {
             assert_eq!(libc::raise(libc::SIGWINCH), 0);
             assert_eq!(libc::raise(libc::SIGINT), 0);
         }
@@ -2145,9 +2230,19 @@ mod tests {
         let previous_hup = handler_bits(libc::SIGHUP);
         let mut terminal = Terminal::from_fds(pty.slave_fd(), pty.slave_fd());
         terminal.setup().unwrap();
+        terminal.write("LAST_PICKER_FRAME");
         terminal.begin_handoff();
         assert!(same_termios(&termios_of(pty.slave_fd()), &before));
         assert!(!terminal.is_raw());
+        let pending = pty.read_master();
+        assert!(contains(&pending, b"LAST_PICKER_FRAME"));
+        assert_eq!(
+            count(&pending, b"\x1b[?1049l"),
+            0,
+            "handoff cleared the frame"
+        );
+        assert!(contains(&pending, b"\x1b[?1000l"));
+        assert!(contains(&pending, b"\x1b[?1006l"));
         assert_eq!(handler_bits(libc::SIGHUP), libc::SIG_IGN as usize);
         write_master(pty.master_fd(), b"\x03");
         unsafe { libc::kill(std::process::id() as i32, libc::SIGHUP) };
@@ -2160,6 +2255,26 @@ mod tests {
         assert_eq!(output.stdout, "ign\n");
         assert_eq!(terminal.finish(false), 0);
         assert_eq!(handler_bits(libc::SIGHUP), previous_hup);
+        drop(terminal);
+        let data = pty.read_master();
+        assert_eq!(count(&data, b"\x1b[?1049l"), 1);
+        assert_eq!(count(&data, b"\x1b[?1049h"), 1);
+    }
+
+    #[test]
+    fn handoff_spawn_error_restores_the_screen_once() {
+        let _lock = test_lock();
+        let pty = PtyPair::open();
+        let before = termios_of(pty.slave_fd());
+        let mut terminal = Terminal::from_fds(pty.slave_fd(), pty.slave_fd());
+        terminal.setup().unwrap();
+        terminal.begin_handoff();
+        let err = terminal
+            .drive(Command::new("tmux-goto-missing-binary"))
+            .unwrap_err();
+        assert!(matches!(err, TmuxError::Spawn(_)));
+        assert!(same_termios(&termios_of(pty.slave_fd()), &before));
+        assert_eq!(terminal.finish(true), 1);
         drop(terminal);
         let data = pty.read_master();
         assert_eq!(count(&data, b"\x1b[?1049l"), 1);

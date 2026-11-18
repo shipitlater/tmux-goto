@@ -437,9 +437,10 @@ fn node_line(
         columns,
     } = layout;
     let node = &nodes[row.node_index];
+    let kind = node.key.kind();
     let (raw_main, raw_auxiliary) =
         format_node_label(node, &row.tree_index, show_process, show_flags);
-    let main = if node.key.kind() == NodeKind::Window && node.is_active_window {
+    let main = if kind == NodeKind::Window && node.is_active_window {
         let stem = raw_main.strip_suffix(" *").unwrap_or(&raw_main);
         format!("{} *", truncate_with_ellipsis(stem, label_width as i32 - 2))
     } else {
@@ -452,7 +453,7 @@ fn node_line(
         String::new()
     };
     let gutter = gutter(node, pending_bells);
-    let path = if node.key.kind() == NodeKind::Pane {
+    let path = if kind == NodeKind::Pane {
         abbreviate_path(&node.count_or_path, path_width as i32)
     } else {
         String::new()
@@ -465,10 +466,10 @@ fn node_line(
     };
     let plain_line = format!("{gutter}{main}{auxiliary}{padding}{path}");
     let is_search = matches!(mode, Mode::Search { .. });
+    let is_bold = !is_search
+        && (kind == NodeKind::Session
+            || (kind == NodeKind::Pane && node.is_active_window && node.is_active_pane));
     let line = if is_selected {
-        let is_bold = node.key.kind() == NodeKind::Session
-            || (node.key.kind() == NodeKind::Pane && node.is_active_window && node.is_active_pane)
-            || (is_search && row.is_direct_match);
         let main_part = if is_bold {
             format!("\u{1b}[1m{main}\u{1b}[22m")
         } else {
@@ -477,18 +478,12 @@ fn node_line(
         let trailing = " ".repeat(columns.saturating_sub(string_width(&plain_line)));
         format!("\u{1b}[7m{gutter}{main_part}{auxiliary}{padding}{path}{trailing}\u{1b}[0m")
     } else {
-        let main_style = if is_search && !row.is_direct_match {
-            "\u{1b}[2m"
-        } else if node.key.kind() == NodeKind::Session {
-            "\u{1b}[1;34m"
-        } else if node.key.kind() == NodeKind::Window {
-            "\u{1b}[36m"
-        } else if is_search
-            || (node.key.kind() == NodeKind::Pane && node.is_active_window && node.is_active_pane)
-        {
-            "\u{1b}[1m"
-        } else {
-            ""
+        let main_style = match kind {
+            NodeKind::Session if is_bold => "\u{1b}[1;34m",
+            NodeKind::Session => "\u{1b}[34m",
+            NodeKind::Window => "\u{1b}[36m",
+            NodeKind::Pane if is_bold => "\u{1b}[1m",
+            NodeKind::Pane => "",
         };
         format!(
             "{gutter}{main_style}{main}\u{1b}[0m\u{1b}[90m{auxiliary}\u{1b}[0m{padding}\u{1b}[90m{path}\u{1b}[0m"
@@ -858,7 +853,7 @@ mod tests {
             .split("\r\n")
             .find(|line| line.contains('●'))
             .expect("session ancestor");
-        assert!(session_line.contains("\u{1b}[2m"));
+        assert!(session_line.contains("\u{1b}[34m● alpha"));
         assert!(!session_line.contains("\u{1b}[7m"));
         assert!(frame
             .split("\r\n")
@@ -869,6 +864,40 @@ mod tests {
         assert!(empty.contains("0 matches"));
         assert!(empty.contains("No matches"));
         assert!(empty.contains("Up/Down: move"));
+    }
+
+    #[test]
+    fn search_rows_keep_type_colors_and_use_regular_weight() {
+        let snapshot = list_panes_snapshot();
+        for query in ["", "sleep"] {
+            let rows = snapshot.search(query);
+            let current = rows
+                .iter()
+                .position(|row| snapshot.nodes()[row.node_index].is_current_location)
+                .expect("current pane in search results");
+            let frame = draw(
+                snapshot.nodes(),
+                &rows,
+                &HashSet::new(),
+                &searching(query),
+                current as isize,
+                0,
+                80,
+                24,
+            );
+            let list = frame.split("\r\n").skip(1).take(rows.len());
+            assert!(list.clone().nth(current).unwrap().starts_with("\u{1b}[7m"));
+            assert!(list.clone().any(|line| line.contains("\u{1b}[34m● alpha")));
+            assert!(list
+                .clone()
+                .any(|line| line.contains("\u{1b}[36m") && line.contains("spaced")));
+            for line in list {
+                assert!(
+                    !line.contains("\u{1b}[1m") && !line.contains("\u{1b}[1;"),
+                    "unexpected bold with query {query:?}: {line:?}"
+                );
+            }
+        }
     }
 
     #[test]

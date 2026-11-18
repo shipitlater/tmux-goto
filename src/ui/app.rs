@@ -899,6 +899,7 @@ impl PickerApp {
         ) {
             Ok(code) => code,
             Err(err) => {
+                terminal.restore();
                 if !matches!(err, TmuxError::Cancelled) {
                     eprintln!("tmux-goto: {err}");
                 }
