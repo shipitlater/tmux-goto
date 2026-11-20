@@ -1,4 +1,4 @@
-[?25l[H[90m/ search windows and panes | m: hooks[0m[K
+[?25l[H[90m/ search windows and panes[0m[K
    [1m0.0: sleep[0m[90m[0m        [90m/tmp/short[0m[K
    [1m0.0: sleep[0m[90m[0m        [90m/tmp/short[0m[K
 [K
@@ -7,4 +7,4 @@
 [K
 [34m[0m[K
 [90m[0m[K
-[90mj/k: row | J/K: window | h/l: session | [0m[K[?25l
+[90mj/k: row | J/K: window | m: hooks | h/l:[0m[K[?25l

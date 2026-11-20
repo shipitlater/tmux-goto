@@ -104,6 +104,7 @@ pub struct Node {
     pub original_name: String,
     pub process: String,
     pub path: String,
+    /// Display location up to this row's session, window, or pane level.
     pub location: String,
     pub is_active_window: bool,
     pub is_active_pane: bool,
@@ -240,11 +241,7 @@ pub fn build_snapshot(
             original_name: session.name.clone(),
             process: session_rep.pane_current_command.clone(),
             path: session_rep.pane_current_path.clone(),
-            location: row_location(
-                &session.name,
-                session_rep.window_index,
-                session_rep.pane_index,
-            ),
+            location: session.name.clone(),
             is_active_window: false,
             is_active_pane: false,
             main_name: sanitize_text(&session.name),
@@ -297,7 +294,7 @@ pub fn build_snapshot(
                 original_name: first.window_name.clone(),
                 process: window_rep.pane_current_command.clone(),
                 path: window_rep.pane_current_path.clone(),
-                location: row_location(&session_name, first.window_index, window_rep.pane_index),
+                location: format!("{session_name}:{}", first.window_index),
                 is_active_window: window_active,
                 is_active_pane: false,
                 main_name,
@@ -346,7 +343,7 @@ pub fn build_snapshot(
                     original_name: pane.pane_title.clone(),
                     process,
                     path: pane.pane_current_path.clone(),
-                    location: row_location(&session_name, first.window_index, pane.pane_index),
+                    location: format!("{session_name}:{}.{}", first.window_index, pane.pane_index),
                     is_active_window: window_active,
                     is_active_pane: pane.pane_active != 0,
                     main_name,
@@ -539,10 +536,6 @@ fn count_word<'a>(count: usize, singular: &'a str, plural: &'a str) -> &'a str {
 
 fn tmux_target(session_id: &str, window_id: &str, pane_id: &str) -> String {
     format!("{session_id}:{window_id}.{pane_id}")
-}
-
-fn row_location(session_name: &str, window_index: i32, pane_index: i32) -> String {
-    format!("{session_name}:{window_index}.{pane_index}")
 }
 
 fn is_caller_pane(
@@ -1415,11 +1408,12 @@ mod tests {
         assert_eq!(node(&snapshot, &key!(session "$1")).target, "$1:@1.%1");
         assert_eq!(node(&snapshot, &key!(window "$1", "@1")).target, "$1:@1.%1");
         assert_eq!(node(&snapshot, &key!(session "$0")).target, "$0:@4.%6");
-        assert_eq!(node(&snapshot, &key!(session "$0")).location, "zeta:1.0");
+        assert_eq!(node(&snapshot, &key!(session "$0")).location, "zeta");
         assert_eq!(node(&snapshot, &key!(window "$0", "@0")).target, "$0:@0.%9");
+        assert_eq!(node(&snapshot, &key!(window "$0", "@0")).location, "zeta:0");
         assert_eq!(
-            node(&snapshot, &key!(window "$0", "@0")).location,
-            "zeta:0.1"
+            node(&snapshot, &key!(pane "$0", "@4", "%7")).location,
+            "zeta:1.1"
         );
         assert_eq!(node(&snapshot, &key!(session "$2")).target, "$2:@2.%2");
         assert_eq!(

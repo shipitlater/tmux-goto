@@ -1110,9 +1110,9 @@ class BellStateTest(unittest.TestCase):
         self._ring(target)
         picker = self._start_modal(caller, tty, session_id, window_id, caller)
         caller_index, target_index = self._pane_indexes(caller, target)
-        self._wait_capture(picker, f"Location: alpha:0.{caller_index}")
+        self._wait_capture(picker, f" | alpha:0.{caller_index}")
         self.tmux("send-keys", "-t", picker, "j")
-        self._wait_capture(picker, f"Location: alpha:0.{target_index}")
+        self._wait_capture(picker, f" | alpha:0.{target_index}")
         self.tmux("send-keys", "-t", picker, "Enter")
         self._wait_until(lambda: self._client_pane(tty) == target and picker not in self._pane_ids())
         self._wait_until(lambda: target not in read_pending_bells(self.sock))
@@ -1124,7 +1124,7 @@ class BellStateTest(unittest.TestCase):
         # the return event and the window's representative.
         self._ring(caller)
         picker = self._start_modal(target, tty, session_id, window_id, target)
-        self._wait_capture(picker, f"Location: alpha:0.{target_index}")
+        self._wait_capture(picker, f" | alpha:0.{target_index}")
         self.tmux("send-keys", "-t", picker, "k", "k", "Enter")
         self._wait_until(lambda: picker not in self._pane_ids() and self._client_pane(tty) == target)
         self._wait_until(lambda: target not in read_pending_bells(self.sock))
@@ -1226,9 +1226,9 @@ class BellStateTest(unittest.TestCase):
         self._install_death_hook(replacement)
         picker = self._start_modal(caller, tty, session_id, window_id, caller)
         caller_index, replacement_index = self._pane_indexes(caller, replacement)
-        self._wait_capture(picker, f"Location: alpha:0.{caller_index}")
+        self._wait_capture(picker, f" | alpha:0.{caller_index}")
         self.tmux("send-keys", "-t", picker, "j")
-        self._wait_capture(picker, f"Location: alpha:0.{replacement_index}")
+        self._wait_capture(picker, f" | alpha:0.{replacement_index}")
         message_at = len(self.transcript)
         self.tmux("send-keys", "-t", picker, "Enter")
         self._wait_until(lambda: picker not in self._pane_ids() and replacement not in self._pane_ids())
@@ -1284,8 +1284,8 @@ class BellStateTest(unittest.TestCase):
         self._install_death_hook(target)
         picker = self._start_modal(caller, tty, session_id, window_id, caller)
         caller_index, target_index = self._pane_indexes(caller, target)
-        self._wait_capture(picker, f"Location: alpha:0.{caller_index}")
-        self._move_to_location(picker, f"Location: alpha:0.{target_index}")
+        self._wait_capture(picker, f" | alpha:0.{caller_index}")
+        self._move_to_location(picker, f" | alpha:0.{target_index}")
         self.tmux("send-keys", "-t", picker, "Enter")
         self._wait_until(lambda: picker not in self._pane_ids() and target not in self._pane_ids())
         self.assertIn(caller, read_pending_bells(self.sock))
@@ -1620,7 +1620,7 @@ class BellStateTest(unittest.TestCase):
     def _location_line(self, pane_id):
         index = self.tmux("display-message", "-p", "-t", pane_id, "#{window_index}.#{pane_index}")
         session = self.tmux("display-message", "-p", "-t", pane_id, "#{session_name}").stdout.strip()
-        return f"Location: {session}:{index.stdout.strip()}"
+        return f" | {session}:{index.stdout.strip()}"
 
     def _pane_ids(self):
         result = self.tmux("list-panes", "-a", "-F", "#{pane_id}", check=False)

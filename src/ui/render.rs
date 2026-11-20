@@ -15,11 +15,11 @@ use crate::tree::{full_tree_rows, Node, NodeKey, NodeKind, VisibleRow};
 pub const MIN_COLUMNS: i32 = 40;
 pub const MIN_ROWS: i32 = 10;
 
-const NORMAL_GUIDE: &str = "j/k: row | J/K: window | h/l: session | r: rename | /: search | m: hooks | Enter: move | q/Esc: quit";
+const NORMAL_GUIDE: &str = "j/k: row | J/K: window | m: hooks | h/l: session | r: rename | /: search | Enter: move | q/Esc: quit";
 const RENAME_GUIDE: &str = "Enter: save | Esc: cancel | Left/Right: edit | Ctrl+U: clear";
 const SEARCH_GUIDE: &str =
     "Up/Down: move | Backspace: delete | Enter: move | Esc: cancel | Ctrl+C: quit";
-const SEARCH_PROMPT: &str = "/ search windows and panes | m: hooks";
+const SEARCH_PROMPT: &str = "/ search windows and panes";
 const EMPTY_MATCHES: &str = "  No matches";
 const BELL_MARK: &str = "[!]";
 const BELL_DETAIL: &str = "Bell: pending";
@@ -118,7 +118,7 @@ pub struct RenderInput<'a> {
     pub mode: &'a Mode,
     pub current_index: isize,
     pub scroll_offset: usize,
-    /// Replaces the location line when it is not empty.
+    /// Replaces the selection summary when it is not empty.
     pub status_message: &'a str,
 }
 
@@ -186,13 +186,12 @@ pub fn render_screen(input: &RenderInput<'_>, columns: i32, screen_rows: i32) ->
         }
     }
 
-    let (detail_status, detail_path) = detail(nodes, rows, pending_bells, current_index);
+    let (detail_status, detail_path) = detail(nodes, rows, pending_bells, current_index, columns);
     let status_text = if status_message.is_empty() {
         detail_status
     } else {
-        status_message.to_string()
+        truncate_with_ellipsis(&sanitize_text(status_message), columns)
     };
-    let status_text = truncate_with_ellipsis(&sanitize_text(&status_text), columns);
     let path_text = abbreviate_path(&sanitize_text(&detail_path), columns);
     buffer.push_str(&format!("\u{1b}[34m{status_text}\u{1b}[0m\u{1b}[K\r\n"));
     buffer.push_str(&format!("\u{1b}[90m{path_text}\u{1b}[0m\u{1b}[K\r\n"));
@@ -389,6 +388,7 @@ fn detail(
     rows: &[VisibleRow],
     pending_bells: &HashSet<String>,
     current_index: isize,
+    columns: i32,
 ) -> (String, String) {
     if current_index < 0 {
         return (String::new(), String::new());
@@ -397,18 +397,31 @@ fn detail(
         return (String::new(), String::new());
     };
     let current = &nodes[row.node_index];
-    let mut status = format!(
-        "Location: {} | Process: {}",
-        current.location, current.process
-    );
-    if current.key.kind() == NodeKind::Pane && pending_bells.contains(&current.pane_id) {
-        status.push_str(&format!(" | {BELL_DETAIL}"));
-    }
-    if matches!(current.key.kind(), NodeKind::Window | NodeKind::Pane) {
-        let title = format_title_display(&current.custom_name, &current.original_name);
-        if !title.is_empty() {
-            status.push_str(&format!(" | Name/title: {title}"));
+    let separator = " | ";
+    let mut fields = [
+        format_title_display(&current.custom_name, &current.original_name),
+        sanitize_text(&current.process),
+        sanitize_text(&current.location),
+    ]
+    .into_iter()
+    .filter(|field| !field.is_empty())
+    .collect::<Vec<_>>();
+    let mut remaining = columns as usize - separator.len() * fields.len().saturating_sub(1);
+    for (index, field) in fields.iter_mut().enumerate().rev() {
+        // Fit the location first, leaving a column for each field to its left.
+        let width = remaining - index;
+        if string_width(field) > width {
+            *field = truncate_with_ellipsis(field, width as i32);
         }
+        remaining -= string_width(field);
+    }
+    let mut status = fields.join(separator);
+    if current.key.kind() == NodeKind::Pane
+        && pending_bells.contains(&current.pane_id)
+        && remaining >= separator.len() + BELL_DETAIL.len()
+    {
+        status.push_str(separator);
+        status.push_str(BELL_DETAIL);
     }
     (status, current.path.clone())
 }
@@ -729,14 +742,14 @@ mod tests {
         let bounded = draw(&nodes, &rows, &none, &normal(), 0, 0, 40, 10);
         assert_eq!(bounded, include_str!("testdata/bounded_40x10.frame"));
         assert!(bounded.contains("j/k: row"));
-        assert!(bounded.contains("Location: alpha:0.0"));
-        assert!(bounded.contains("Process: sleep"));
+        assert!(bounded.contains("title | sleep | alpha:0.0"));
+        assert!(plain_lines(&bounded).last().unwrap().contains("m: hooks"));
+        assert_eq!(bounded.matches("m: hooks").count(), 1);
         assert!(!bounded.contains("Need at least"));
         assert!(bounded.ends_with("\u{1b}[?25l"));
 
         let detailed = draw(&nodes, &rows, &none, &normal(), 0, 0, 80, 12);
         assert_eq!(detailed, include_str!("testdata/detailed_80x12.frame"));
-        assert!(detailed.contains("Name/title: title"));
 
         let mut flags = base_node();
         flags.show_process = "nginx".to_string();
@@ -748,7 +761,7 @@ mod tests {
         assert_eq!(narrow, include_str!("testdata/flags_40x12.frame"));
         assert!(!narrow.contains("nginx"));
         assert!(!narrow.contains("[ZS]"));
-        assert!(narrow.contains("Process: sleep"));
+        assert!(narrow.contains("title | sleep | alpha:0.0"));
         let medium = draw(&flag_nodes, &flag_rows, &none, &normal(), 0, 0, 50, 12);
         assert_eq!(medium, include_str!("testdata/flags_50x12.frame"));
         assert!(medium.contains("nginx"));
@@ -764,6 +777,7 @@ mod tests {
         let mut wide_name = base_node();
         wide_name.main_name = hangul.to_string();
         wide_name.display_name = hangul.to_string();
+        wide_name.original_name = hangul.to_string();
         wide_name.count_or_path = long_path.clone();
         wide_name.path = long_path.clone();
         let wide_nodes = vec![wide_name];
@@ -773,6 +787,7 @@ mod tests {
         assert!(!fitted.contains(hangul));
         assert!(fitted.contains('…'));
         assert!(fitted.contains("Setup"));
+        assert!(fitted.contains("… | sleep | alpha:0.0"));
         assert!(!fitted.contains(&long_path));
         let tree_line = fitted
             .split("\r\n")
@@ -820,6 +835,7 @@ mod tests {
         session.display_name = "alpha".to_string();
         session.count_or_path = "3 windows".to_string();
         session.original_name = "alpha".to_string();
+        session.location = "alpha".to_string();
         session.custom_name.clear();
         session.path = "/private/var/folders/yy/gyqdfvb11qq2pc5dcwq038dm0000gn/T/tmux-goto-baseline-bhvqfpv5/paths/short".to_string();
 
@@ -830,6 +846,7 @@ mod tests {
         window.count_or_path = "2 panes".to_string();
         window.custom_name = "  spaced  name  ".to_string();
         window.original_name = "caller".to_string();
+        window.location = "alpha:0".to_string();
         window.is_active_window = true;
         window.is_active_pane = false;
         window.path = session.path.clone();
@@ -906,6 +923,8 @@ mod tests {
         let mut session = base_node();
         kind(&mut session, NodeKind::Session, "%1");
         session.main_name = "alpha".to_string();
+        session.original_name = "alpha".to_string();
+        session.location = "alpha".to_string();
 
         let mut window = base_node();
         // These rows carry the short indexes under test. A matching session
@@ -913,6 +932,8 @@ mod tests {
         window.session_id = "$9".to_string();
         kind(&mut window, NodeKind::Window, "%1");
         window.main_name = "shell".to_string();
+        window.original_name = "shell".to_string();
+        window.location = "alpha:0".to_string();
         window.is_active_window = true;
 
         let mut pane = base_node();

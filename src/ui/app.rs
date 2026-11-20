@@ -2024,8 +2024,18 @@ mod tests {
         let (client, tty, pane, session, window) = attach(&server);
         let mut picker = launch_for(&server, &tty, &session, &window, &pane);
         let frame = picker.wait_text("j/k: row", Duration::from_secs(5));
-        assert!(frame.contains("/ search windows and panes"), "{frame}");
-        assert!(frame.contains("Location:"), "{frame}");
+        let frame = last_frame(&frame);
+        assert!(
+            frame.starts_with("\u{1b}[90m/ search windows and panes\u{1b}[0m"),
+            "{frame}"
+        );
+        assert!(
+            frame.lines().last().unwrap().contains("m: hooks"),
+            "{frame}"
+        );
+        assert_eq!(frame.matches("m: hooks").count(), 1, "{frame}");
+        let pane_location = format!(" | alpha:0.{}\u{1b}[0m", pane_index(&server, &pane));
+        assert!(frame.contains(&pane_location), "{frame}");
         assert_eq!(
             server
                 .tmux(&["show-options", "-v", "-s", "@goto-feature-probe"])
@@ -2039,6 +2049,13 @@ mod tests {
             "orphan bell option remained: {}",
             stale.stdout
         );
+
+        picker.write(b"k");
+        picker.wait_frame(" | alpha:0\u{1b}[0m", Duration::from_secs(2));
+        picker.write(b"k");
+        picker.wait_frame("alpha | sleep | alpha\u{1b}[0m", Duration::from_secs(2));
+        picker.write(b"jj");
+        picker.wait_frame(&pane_location, Duration::from_secs(2));
 
         picker.write(b"/sleep");
         let searching = picker.wait_text("/ sleep", Duration::from_secs(2));
@@ -2056,7 +2073,7 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(20));
         };
-        assert!(last_frame(&restored).contains("Location:"), "{restored}");
+        assert!(last_frame(&restored).contains(&pane_location), "{restored}");
         picker.write(b"q");
         let (code, text, err) = picker.finish();
         assert_eq!(code, 0, "{err}\n{text}");
@@ -2086,13 +2103,13 @@ mod tests {
         let caller_index = pane_index(&server, &caller);
         let target_index = pane_index(&server, &target);
         picker.wait_text(
-            &format!("Location: alpha:0.{caller_index}"),
+            &format!(" | alpha:0.{caller_index}"),
             Duration::from_secs(5),
         );
         assert_eq!(client_pane(&server, &tty), caller);
         picker.write(b"j");
         picker.wait_text(
-            &format!("Location: alpha:0.{target_index}"),
+            &format!(" | alpha:0.{target_index}"),
             Duration::from_secs(2),
         );
         picker.write(b"\r");
@@ -2127,7 +2144,7 @@ mod tests {
         picker.wait_text("j/k: row", Duration::from_secs(5));
         picker.write(b"j");
         picker.wait_text(
-            &format!("Location: alpha:0.{target_index}"),
+            &format!(" | alpha:0.{target_index}"),
             Duration::from_secs(2),
         );
         server.must(&["kill-pane", "-t", &target]);
@@ -2243,19 +2260,11 @@ mod tests {
         let picker = start_picker_pane(&server, &caller, &tty, &session, &window, &caller);
         let caller_index = pane_index(&server, &caller);
         let target_index = pane_index(&server, &target);
-        wait_capture(
-            &server,
-            &picker,
-            &format!("Location: alpha:0.{caller_index}"),
-        );
+        wait_capture(&server, &picker, &format!(" | alpha:0.{caller_index}"));
         server.must(&["resize-pane", "-Z", "-t", &caller]);
         assert_eq!(server.display(&window, "#{window_zoomed_flag}"), "1");
         server.must(&["send-keys", "-t", &picker, "j"]);
-        wait_capture(
-            &server,
-            &picker,
-            &format!("Location: alpha:0.{target_index}"),
-        );
+        wait_capture(&server, &picker, &format!(" | alpha:0.{target_index}"));
         server.must(&["send-keys", "-t", &picker, "Enter"]);
         harness::wait_until(
             || {},
@@ -2293,11 +2302,7 @@ mod tests {
         let target = other_pane(&server, &window, &caller);
         let picker = start_picker_pane(&server, &caller, &tty, &session, &window, &caller);
         let caller_index = pane_index(&server, &caller);
-        wait_capture(
-            &server,
-            &picker,
-            &format!("Location: alpha:0.{caller_index}"),
-        );
+        wait_capture(&server, &picker, &format!(" | alpha:0.{caller_index}"));
         server.must(&["send-keys", "-t", &picker, "j"]);
         server.must(&["send-keys", "-t", &picker, "k"]);
         server.must(&["send-keys", "-t", &picker, "k"]);
@@ -2330,29 +2335,13 @@ mod tests {
         let picker = start_picker_pane(&server, &caller, &tty, &session, &window, &caller);
         let caller_index = pane_index(&server, &caller);
         let target_index = pane_index(&server, &target);
-        wait_capture(
-            &server,
-            &picker,
-            &format!("Location: alpha:0.{caller_index}"),
-        );
+        wait_capture(&server, &picker, &format!(" | alpha:0.{caller_index}"));
         server.must(&["send-keys", "-t", &picker, "-l", "\u{1b}[<65;1;1M"]);
-        wait_capture(
-            &server,
-            &picker,
-            &format!("Location: alpha:0.{target_index}"),
-        );
+        wait_capture(&server, &picker, &format!(" | alpha:0.{target_index}"));
         server.must(&["send-keys", "-t", &picker, "-l", "\u{1b}[<64;1;1M"]);
-        wait_capture(
-            &server,
-            &picker,
-            &format!("Location: alpha:0.{caller_index}"),
-        );
+        wait_capture(&server, &picker, &format!(" | alpha:0.{caller_index}"));
         server.must(&["send-keys", "-t", &picker, "-l", "\u{1b}[<0;2;5M"]);
-        wait_capture(
-            &server,
-            &picker,
-            &format!("Location: alpha:0.{target_index}"),
-        );
+        wait_capture(&server, &picker, &format!(" | alpha:0.{target_index}"));
         server.must(&["send-keys", "-t", &picker, "-l", "\u{1b}[<0;2;5m"]);
         thread::sleep(Duration::from_millis(200));
         assert_eq!(client_pane(&server, &tty), caller);
@@ -2615,12 +2604,12 @@ mod tests {
         let target_index = pane_index(&server, &target);
         let mut picker = OwnedPicker::launch(&server, &tty, &session, &window, &caller, Some(&dir));
         picker.wait_text(
-            &format!("Location: alpha:0.{caller_index}"),
+            &format!(" | alpha:0.{caller_index}"),
             Duration::from_secs(10),
         );
         picker.write(b"j");
         picker.wait_text(
-            &format!("Location: alpha:0.{target_index}"),
+            &format!(" | alpha:0.{target_index}"),
             Duration::from_secs(2),
         );
         thread::sleep(Duration::from_millis(240));
@@ -2630,8 +2619,8 @@ mod tests {
         picker.write(b"\x1b");
         picker.write(b"[A");
         let suffix_delay = started.elapsed();
-        let caller_location = format!("Location: alpha:0.{caller_index}");
-        let target_location = format!("Location: alpha:0.{target_index}");
+        let caller_location = format!(" | alpha:0.{caller_index}");
+        let target_location = format!(" | alpha:0.{target_index}");
         let deadline = Instant::now() + Duration::from_secs(2);
         let text = loop {
             let text = picker.text();
@@ -3601,7 +3590,7 @@ exec "{real}" "$@"
         picker.wait_text("j/k: row", Duration::from_secs(5));
         picker.wait_text("@initial", Duration::from_secs(2));
         picker.write(b"kk");
-        picker.wait_text("Location: alpha:", Duration::from_secs(2));
+        picker.wait_frame(" | alpha\u{1b}[0m", Duration::from_secs(2));
         picker.write(b"r");
         picker.wait_text("Session name:", Duration::from_secs(2));
         picker.write(b"\x15\r");
@@ -3760,7 +3749,7 @@ exec "{real}" "$@"
         let caller_index = pane_index(&server, &caller);
         let mut picker = launch_for(&server, &tty, &session, &window, &caller);
         picker.wait_text(
-            &format!("Location: alpha:0.{caller_index}"),
+            &format!(" | alpha:0.{caller_index}"),
             Duration::from_secs(5),
         );
         picker.write(b"m");
@@ -3789,7 +3778,7 @@ exec "{real}" "$@"
         let returned = leave_with_escape(&mut picker, "j/k: row");
         let frame = last_frame(&returned);
         assert!(
-            frame.contains(&format!("Location: alpha:0.{caller_index}")),
+            frame.contains(&format!(" | alpha:0.{caller_index}")),
             "{frame}"
         );
         assert!(!frame.contains("Goto Hooks"));
@@ -3869,7 +3858,7 @@ exec "{real}" "$@"
         let mut picker =
             OwnedPicker::launch(&server, &tty, &session, &window, &caller, Some(&wrapper.0));
         picker.wait_text(
-            &format!("Location: alpha:0.{caller_index}"),
+            &format!(" | alpha:0.{caller_index}"),
             Duration::from_secs(8),
         );
         let panes = server
@@ -3896,7 +3885,7 @@ exec "{real}" "$@"
         let (code, text, err) = picker.finish();
         assert_eq!(code, 0, "{err}\n{text}");
         assert!(
-            text.contains(&format!("Location: queued:0.{other_index}")),
+            text.contains(&format!(" | queued:0.{other_index}")),
             "queued j did not move after the save\n{}",
             last_frame(&text)
         );

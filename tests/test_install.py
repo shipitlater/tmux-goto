@@ -1033,7 +1033,7 @@ class QuotedHandoffTest(ServerCase):
         self._wait_capture(modal, "/ Unique handoff target")
         self.tmux("send-keys", "-t", modal, "Down", "Down")
         location = self._format(target, "#{session_name}:#{window_index}.#{pane_index}")
-        self._wait_capture(modal, "Location: " + location)
+        self._wait_capture(modal, " | " + location)
         self._wait_capture(modal, "Bell: pending")
         return modal
 
