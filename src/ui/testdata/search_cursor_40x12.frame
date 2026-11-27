@@ -1,4 +1,4 @@
-[?25l[H[90m/ 한한한한한한한한한한한한한한한한한한한[0m[K
+[?25l[H[90m/ 한한한한한한한한한한한한한한한한한끝[0m[K
 [7m   0.0: sleep        /tmp/short         [0m[K
 [K
 [K
@@ -9,4 +9,4 @@
 [K
 [34mtitle | sleep | alpha:0.0[0m[K
 [90m/tmp/short[0m[K
-[90mUp/Down: move | Backspace: delete | Ente[0m[K[1;40H[?25h
+[90mUp/Down: move | Left/Right: edit | Ctrl+[0m[K[1;39H[?25h

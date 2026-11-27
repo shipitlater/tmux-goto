@@ -21,4 +21,4 @@
 [K
 [34m[0m[K
 [90m[0m[K
-[90mUp/Down: move | Backspace: delete | Enter: move | Esc: cancel | Ctrl+C: quit[0m[K[1;6H[?25h
+[90mUp/Down: move | Left/Right: edit | Ctrl+U/K: delete | Enter: move | Esc: cancel[0m[K[1;6H[?25h

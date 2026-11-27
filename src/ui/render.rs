@@ -1,14 +1,14 @@
 //! Build one picker frame from a snapshot, visible rows, and a bell set.
 //!
-//! Rendering does not change the selection, scroll, or bell set. Rename cursor
+//! Rendering does not change the selection, scroll, or bell set. Input cursor
 //! offsets are Unicode scalar indexes. The caller corrects the viewport with
 //! [`fit_viewport`] when the screen size changes.
 
 use std::collections::HashSet;
 
 use crate::text::{
-    abbreviate_path, format_title_display, sanitize_text, string_width, truncate_to_width,
-    truncate_with_ellipsis,
+    abbreviate_path, char_width, format_title_display, sanitize_text, string_width,
+    truncate_to_width, truncate_with_ellipsis,
 };
 use crate::tree::{full_tree_rows, Node, NodeKey, NodeKind, VisibleRow};
 
@@ -18,7 +18,7 @@ pub const MIN_ROWS: i32 = 10;
 const NORMAL_GUIDE: &str = "j/k: row | J/K: window | m: hooks | h/l: session | r: rename | /: search | Enter: move | q/Esc: quit";
 const RENAME_GUIDE: &str = "Enter: save | Esc: cancel | Left/Right: edit | Ctrl+U: clear";
 const SEARCH_GUIDE: &str =
-    "Up/Down: move | Backspace: delete | Enter: move | Esc: cancel | Ctrl+C: quit";
+    "Up/Down: move | Left/Right: edit | Ctrl+U/K: delete | Enter: move | Esc: cancel";
 const SEARCH_PROMPT: &str = "/ search windows and panes";
 const EMPTY_MATCHES: &str = "  No matches";
 const BELL_MARK: &str = "[!]";
@@ -46,6 +46,7 @@ pub enum Mode {
     Normal,
     Search {
         query: String,
+        cursor_chars: usize,
         saved_key: Option<NodeKey>,
         saved_scroll: usize,
     },
@@ -148,7 +149,8 @@ pub fn render_screen(input: &RenderInput<'_>, columns: i32, screen_rows: i32) ->
     let columns_u = columns as usize;
     let height = list_height(screen_rows) as usize;
     let mut buffer = String::from("\u{1b}[?25l\u{1b}[H");
-    buffer.push_str(&header(rows, mode, columns));
+    let (heading, cursor_column) = header(rows, mode, columns);
+    buffer.push_str(&heading);
 
     let show_flags = columns > 60;
     let show_process = columns > 45;
@@ -203,22 +205,10 @@ pub fn render_screen(input: &RenderInput<'_>, columns: i32, screen_rows: i32) ->
     };
     let guide = truncate_to_width(guide, columns);
     buffer.push_str(&format!("\u{1b}[90m{guide}\u{1b}[0m\u{1b}[K"));
-    match mode {
-        Mode::Rename {
-            target,
-            text,
-            cursor_chars,
-            selected,
-        } => {
-            let (_, cursor_column) =
-                rename_header(&target.label, text, *cursor_chars, *selected, columns);
-            buffer.push_str(&format!("\u{1b}[1;{cursor_column}H\u{1b}[?25h"));
-        }
-        Mode::Search { query, .. } => {
-            let cursor_column = columns_u.min((1 + string_width(&format!("/ {query}"))).max(1));
-            buffer.push_str(&format!("\u{1b}[1;{cursor_column}H\u{1b}[?25h"));
-        }
-        Mode::Normal | Mode::HookMenu { .. } => buffer.push_str("\u{1b}[?25l"),
+    if let Some(cursor_column) = cursor_column {
+        buffer.push_str(&format!("\u{1b}[1;{cursor_column}H\u{1b}[?25h"));
+    } else {
+        buffer.push_str("\u{1b}[?25l");
     }
     buffer
 }
@@ -317,70 +307,87 @@ fn format_node_label(
     (main, auxiliary)
 }
 
-fn header(rows: &[VisibleRow], mode: &Mode, columns: i32) -> String {
-    let text = match mode {
+fn header(rows: &[VisibleRow], mode: &Mode, columns: i32) -> (String, Option<usize>) {
+    let (text, cursor) = match mode {
         Mode::Rename {
             target,
             text,
             cursor_chars,
             selected,
-        } => rename_header(&target.label, text, *cursor_chars, *selected, columns).0,
-        Mode::Search { query, .. } => search_header(rows, query, columns),
-        Mode::Normal | Mode::HookMenu { .. } => truncate_to_width(SEARCH_PROMPT, columns),
+        } => {
+            let prompt = format!("{}: ", truncate_with_ellipsis(&target.label, columns / 2));
+            let (text, cursor) = input_header(&prompt, text, *cursor_chars, *selected, columns);
+            (text, Some(cursor))
+        }
+        Mode::Search {
+            query,
+            cursor_chars,
+            ..
+        } => {
+            let (text, cursor) = search_header(rows, query, *cursor_chars, columns);
+            (text, Some(cursor))
+        }
+        Mode::Normal | Mode::HookMenu { .. } => (truncate_to_width(SEARCH_PROMPT, columns), None),
     };
-    format!("\u{1b}[90m{text}\u{1b}[0m\u{1b}[K\r\n")
+    (format!("\u{1b}[90m{text}\u{1b}[0m\u{1b}[K\r\n"), cursor)
 }
 
-fn search_header(rows: &[VisibleRow], query: &str, columns: i32) -> String {
-    let left = format!("/ {query}");
+fn search_header(
+    rows: &[VisibleRow],
+    query: &str,
+    cursor_chars: usize,
+    columns: i32,
+) -> (String, usize) {
+    let (mut left, cursor) = input_header("/ ", query, cursor_chars, false, columns);
+    if query.is_empty() {
+        return (left, cursor);
+    }
     let direct_count = rows.iter().filter(|row| row.is_direct_match).count();
-    let right = if query.is_empty() {
-        String::new()
-    } else if direct_count == 1 {
+    let right = if direct_count == 1 {
         format!("{direct_count} match")
     } else {
         format!("{direct_count} matches")
     };
     let left_width = string_width(&left);
     let right_width = string_width(&right);
-    if !right.is_empty() && left_width + 1 + right_width <= columns as usize {
-        format!(
-            "{left}{gap}{right}",
-            gap = " ".repeat(columns as usize - left_width - right_width)
-        )
-    } else {
-        truncate_to_width(&left, columns)
+    if left_width + 1 + right_width <= columns as usize {
+        left.push_str(&" ".repeat(columns as usize - left_width - right_width));
+        left.push_str(&right);
     }
+    (left, cursor)
 }
 
-fn rename_header(
-    label: &str,
+fn input_header(
+    prompt: &str,
     text: &str,
     cursor_chars: usize,
     selected: bool,
     columns: i32,
 ) -> (String, usize) {
-    let prompt = format!("{}: ", truncate_with_ellipsis(label, columns / 2));
-    let available = columns - string_width(&prompt) as i32 - 1;
-    let mut before = sanitize_text(&slice_chars(text, 0, cursor_chars));
-    let after = sanitize_text(&slice_chars(text, cursor_chars, usize::MAX));
-    let limit = available.max(0) as usize;
-    while string_width(&before) > limit && !before.is_empty() {
-        before = before.chars().skip(1).collect();
+    let prompt_width = string_width(prompt);
+    let available = (columns - prompt_width as i32 - 1).max(0);
+    let cursor_byte = text
+        .char_indices()
+        .nth(cursor_chars)
+        .map_or(text.len(), |(byte, _)| byte);
+    let (before, after) = text.split_at(cursor_byte);
+    let before = sanitize_text(before);
+    let after = sanitize_text(after);
+    let mut before_width = string_width(&before);
+    let mut start = 0;
+    for ch in before.chars() {
+        if before_width <= available as usize {
+            break;
+        }
+        before_width -= char_width(ch);
+        start += ch.len_utf8();
     }
-    let mut value = truncate_to_width(&format!("{before}{after}"), available.max(0));
+    let mut value = truncate_to_width(&format!("{}{after}", &before[start..]), available);
     if selected {
         value = format!("\u{1b}[7m{value}\u{1b}[27m");
     }
-    let cursor_column = string_width(&format!("{prompt}{before}")) + 1;
+    let cursor_column = prompt_width + before_width + 1;
     (format!("{prompt}{value}"), cursor_column)
-}
-
-fn slice_chars(text: &str, start: usize, end: usize) -> String {
-    text.chars()
-        .skip(start)
-        .take(end.saturating_sub(start))
-        .collect()
 }
 
 fn detail(
@@ -653,6 +660,7 @@ mod tests {
     fn searching(query: &str) -> Mode {
         Mode::Search {
             query: query.to_string(),
+            cursor_chars: query.chars().count(),
             saved_key: None,
             saved_scroll: 0,
         }
@@ -813,10 +821,17 @@ mod tests {
         let column = 1 + string_width("/ 한");
         assert!(frame.ends_with(&format!("\u{1b}[1;{column}H\u{1b}[?25h")));
 
-        let long_query = searching(&"한".repeat(80));
-        let clamped = draw(&nodes, &rows, &none, &long_query, 0, 0, 40, 12);
-        assert_eq!(clamped, include_str!("testdata/search_cursor_40x12.frame"));
-        assert!(clamped.ends_with("\u{1b}[1;40H\u{1b}[?25h"));
+        let mut long_query = searching(&format!("start{}끝", "한".repeat(80)));
+        let scrolled = draw(&nodes, &rows, &none, &long_query, 0, 0, 40, 12);
+        assert_eq!(scrolled, include_str!("testdata/search_cursor_40x12.frame"));
+        assert!(scrolled.ends_with("\u{1b}[1;39H\u{1b}[?25h"));
+
+        if let Mode::Search { cursor_chars, .. } = &mut long_query {
+            *cursor_chars = 0;
+        }
+        let at_start = draw(&nodes, &rows, &none, &long_query, 0, 0, 40, 12);
+        assert!(plain_lines(&at_start)[0].starts_with("/ start"));
+        assert!(at_start.ends_with("\u{1b}[1;3H\u{1b}[?25h"));
 
         let mut second = base_node();
         kind(&mut second, NodeKind::Pane, "%2");

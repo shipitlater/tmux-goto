@@ -79,6 +79,12 @@ A name option explicitly enables custom names by choosing one user-option key ma
 
 An invalid key or name option stops install before a new binding is added. Running `goto.tmux` directly prints that error on stderr and exits 0. TPM does not show it on the client status line while loading the plugin. An invalid audio option does not block the picker.
 
+## Search in the picker
+
+Press `/` to search. Left/Right moves the text cursor. Home/End or Ctrl+A/Ctrl+E moves to the start or end of the query. Backspace deletes the character before the cursor, and Delete removes the character after it. Ctrl+U deletes from the cursor to the start, and Ctrl+K deletes from the cursor to the end.
+
+Up/Down selects a result, Enter moves to it, and Esc cancels the search.
+
 ## Rename in the picker
 
 Press `r` in normal mode to edit the selected row. Sessions use their native tmux name. Windows use the configured local name option, or their native name when no option is configured. Panes require `@goto-pane-name-option`; the picker shows setup guidance when it is unset or empty.

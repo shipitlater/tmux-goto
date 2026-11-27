@@ -363,29 +363,27 @@ impl PickerApp {
                 Step::Continue
             };
         }
-        if self.is_search() {
-            if name == "backspace" {
-                let empty = match &self.mode {
-                    Mode::Search { query, .. } => query.is_empty(),
-                    _ => true,
-                };
-                if empty {
-                    return Step::Continue;
+        if let Mode::Search {
+            query,
+            cursor_chars,
+            ..
+        } = &mut self.mode
+        {
+            let changed = match name {
+                "home" | "\u{1}" | "end" | "\u{5}" | "left" | "right" => {
+                    *cursor_chars = move_input_cursor(query, *cursor_chars, false, name);
+                    false
                 }
-                if let Mode::Search { query, .. } = &mut self.mode {
-                    query.pop();
+                "backspace" | "delete" | "\u{15}" | "\u{b}" => {
+                    edit_input(query, cursor_chars, name)
                 }
+                other if is_search_char(other) => edit_input(query, cursor_chars, other),
+                _ => return Step::Continue,
+            };
+            if changed {
                 self.update_search();
-                self.show(terminal);
-                return Step::Continue;
             }
-            if is_search_char(name) {
-                if let Mode::Search { query, .. } = &mut self.mode {
-                    query.push_str(name);
-                }
-                self.update_search();
-                self.show(terminal);
-            }
+            self.show(terminal);
             return Step::Continue;
         }
         match name {
@@ -559,16 +557,7 @@ impl PickerApp {
         else {
             return;
         };
-        let len = text.chars().count();
-        *cursor_chars = match name {
-            "home" | "\u{1}" => 0,
-            "end" | "\u{5}" => len,
-            "left" if *selected => 0,
-            "right" if *selected => len,
-            "left" => cursor_chars.saturating_sub(1),
-            "right" => (*cursor_chars + 1).min(len),
-            _ => *cursor_chars,
-        };
+        *cursor_chars = move_input_cursor(text, *cursor_chars, *selected, name);
         *selected = false;
     }
 
@@ -592,42 +581,16 @@ impl PickerApp {
             cursor_chars,
             selected,
             ..
-        } = &self.mode
+        } = &mut self.mode
         else {
             return;
         };
-        let mut text = text.clone();
-        let mut cursor = *cursor_chars;
         if *selected {
             text.clear();
-            cursor = 0;
-        }
-        match name {
-            "backspace" => {
-                if cursor > 0 {
-                    text = replace_chars(&text, cursor - 1, cursor, "");
-                    cursor -= 1;
-                }
-            }
-            "delete" => {
-                text = replace_chars(&text, cursor, cursor + 1, "");
-            }
-            other => {
-                text = replace_chars(&text, cursor, cursor, other);
-                cursor += other.chars().count();
-            }
-        }
-        if let Mode::Rename {
-            text: slot,
-            cursor_chars,
-            selected,
-            ..
-        } = &mut self.mode
-        {
-            *slot = text;
-            *cursor_chars = cursor;
+            *cursor_chars = 0;
             *selected = false;
         }
+        edit_input(text, cursor_chars, name);
     }
 
     /// Save the current edit. A failed save keeps the edit buffer. A failed
@@ -799,6 +762,7 @@ impl PickerApp {
         let saved_scroll = self.scroll_offset;
         self.mode = Mode::Search {
             query: String::new(),
+            cursor_chars: 0,
             saved_key,
             saved_scroll,
         };
@@ -825,11 +789,10 @@ impl PickerApp {
 
     fn update_search(&mut self) {
         let previous = self.selected_key();
-        let query = match &self.mode {
-            Mode::Search { query, .. } => query.clone(),
-            _ => return,
+        let Mode::Search { query, .. } = &self.mode else {
+            return;
         };
-        self.visible_rows = self.snapshot.search(&query);
+        self.visible_rows = self.snapshot.search(query);
         if self.visible_rows.is_empty() {
             self.current_index = -1;
             self.scroll_offset = 0;
@@ -1081,25 +1044,37 @@ fn is_printable_char(ch: char) -> bool {
     )
 }
 
-/// Replace the scalar range `[start, end)` and insert `insert` at `start`.
-fn replace_chars(text: &str, start: usize, end: usize, insert: &str) -> String {
-    let mut out = String::with_capacity(text.len() + insert.len());
-    let mut index = 0;
-    let mut inserted = false;
-    for ch in text.chars() {
-        if index == start {
-            out.push_str(insert);
-            inserted = true;
-        }
-        if index < start || index >= end {
-            out.push(ch);
-        }
-        index += 1;
+fn move_input_cursor(text: &str, cursor: usize, selected: bool, name: &str) -> usize {
+    match name {
+        "home" | "\u{1}" => 0,
+        "end" | "\u{5}" => text.chars().count(),
+        "left" if selected => 0,
+        "right" if selected => text.chars().count(),
+        "left" => cursor.saturating_sub(1),
+        "right" => (cursor + 1).min(text.chars().count()),
+        _ => cursor,
     }
-    if !inserted {
-        out.push_str(insert);
-    }
-    out
+}
+
+fn edit_input(text: &mut String, cursor: &mut usize, name: &str) -> bool {
+    let len = text.chars().count();
+    let position = *cursor;
+    let (start, end, insert) = match name {
+        "backspace" if position > 0 => (position - 1, position, ""),
+        "delete" if position < len => (position, position + 1, ""),
+        "\u{15}" if position > 0 => (0, position, ""),
+        "\u{b}" if position < len => (position, len, ""),
+        "backspace" | "delete" | "\u{15}" | "\u{b}" => return false,
+        other => (position, position, other),
+    };
+    let byte_at = |index| {
+        text.char_indices()
+            .nth(index)
+            .map_or(text.len(), |(byte, _)| byte)
+    };
+    text.replace_range(byte_at(start)..byte_at(end), insert);
+    *cursor = start + insert.chars().count();
+    true
 }
 
 fn render_target(target: tmux::RenameTarget) -> render::RenameTarget {
@@ -1462,6 +1437,46 @@ mod tests {
     }
 
     #[test]
+    fn search_edits_at_the_cursor_and_updates_matches() {
+        let mut app = fixture_app("%1");
+        press(&mut app, "/");
+        type_chars(&mut app, "한SPACD글");
+        assert!(app.visible_rows.is_empty());
+
+        for key in ["\u{1}", "right", "\u{15}"] {
+            press(&mut app, key);
+        }
+        assert_eq!(app.search_query(), "SPACD글");
+        for key in ["end", "left", "\u{b}"] {
+            press(&mut app, key);
+        }
+        assert_eq!(app.search_query(), "SPACD");
+        press(&mut app, "left");
+        press(&mut app, "E");
+        assert_eq!(app.search_query(), "SPACED");
+        assert_eq!(app.selected_key(), Some(window_key("$1", "@1")));
+
+        for key in ["home", "left", "backspace", "\u{15}"] {
+            press(&mut app, key);
+        }
+        assert_eq!(app.search_query(), "SPACED");
+        assert_eq!(app.selected_key(), Some(window_key("$1", "@1")));
+        for key in ["\u{5}", "right", "delete", "\u{b}"] {
+            press(&mut app, key);
+        }
+        assert_eq!(app.search_query(), "SPACED");
+        for key in ["home", "right", "right", "delete", "backspace"] {
+            press(&mut app, key);
+        }
+        assert_eq!(app.search_query(), "SCED");
+        assert!(app.visible_rows.is_empty());
+        press(&mut app, "end");
+        press(&mut app, "\u{15}");
+        assert_eq!(app.search_query(), "");
+        assert_eq!(app.visible_rows.len(), app.snapshot.nodes().len());
+    }
+
+    #[test]
     fn decoder_events_drive_row_movement() {
         let mut app = fixture_app("%1");
         let start = app.current_index;
@@ -1547,6 +1562,7 @@ mod tests {
         let scroll = app.scroll_offset;
         app.mode = Mode::Search {
             query: "kept".to_string(),
+            cursor_chars: 4,
             saved_key: query_key.clone(),
             saved_scroll: scroll,
         };
@@ -2381,21 +2397,31 @@ mod tests {
     }
 
     #[test]
-    fn search_hangul_places_the_cursor() {
+    fn search_edits_hangul_at_the_display_cursor() {
         let server = Server::new();
         let (client, tty, caller, session, window) = attach(&server);
         let picker = start_picker_pane(&server, &caller, &tty, &session, &window, &caller);
         wait_capture(&server, &picker, "j/k: row");
         server.must(&["send-keys", "-t", &picker, "/"]);
         wait_capture(&server, &picker, "Up/Down: move");
-        server.must(&["send-keys", "-t", &picker, "-l", "한"]);
-        wait_capture(&server, &picker, "/ 한");
-        let position = server.display(&picker, "#{cursor_x} #{cursor_y}");
-        let mut parts = position.split_whitespace();
-        let column: i32 = parts.next().unwrap().parse().unwrap();
-        let row: i32 = parts.next().unwrap().parse().unwrap();
-        assert_eq!(row, 0);
-        assert_eq!(column, string_width("/ 한") as i32);
+        let wait_cursor = |prefix: &str| {
+            let expected = format!("{} 0", string_width(prefix));
+            let position = || server.display(&picker, "#{cursor_x} #{cursor_y}");
+            harness::wait_until(|| {}, || position() == expected, position);
+        };
+        server.must(&["send-keys", "-t", &picker, "-l", "한a글"]);
+        wait_capture(&server, &picker, "/ 한a글 ");
+        wait_cursor("/ 한a글");
+        server.must(&["send-keys", "-t", &picker, "Left"]);
+        wait_cursor("/ 한a");
+        server.must(&["send-keys", "-t", &picker, "Right"]);
+        wait_cursor("/ 한a글");
+        server.must(&["send-keys", "-t", &picker, "Left", "Left", "C-u"]);
+        wait_capture(&server, &picker, "/ a글 ");
+        wait_cursor("/ ");
+        server.must(&["send-keys", "-t", &picker, "Right", "C-k"]);
+        wait_capture(&server, &picker, "/ a ");
+        wait_cursor("/ a");
         drop(client);
     }
 
