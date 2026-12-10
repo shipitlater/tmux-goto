@@ -106,26 +106,13 @@ fn sha256_matches_the_empty_and_abc_vectors() {
 }
 
 #[test]
-fn lock_identity_matches_python_and_separates_socket_from_pid() {
+fn lock_identity_matches_sha256_vector_and_separates_socket_from_pid() {
     let socket = "/owned/server.sock";
     let pid = "123";
-    let expected = Command::new("python3")
-        .args([
-            "-c",
-            "import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()+b'\\0'+sys.argv[2].encode()).hexdigest())",
-            socket,
-            pid,
-        ])
-        .output()
-        .expect("python3");
-    assert!(
-        expected.status.success(),
-        "{}",
-        String::from_utf8_lossy(&expected.stderr)
-    );
+    // sha256 of socket bytes, one NUL byte, then pid bytes.
     assert_eq!(
         lock_identity(socket, pid),
-        String::from_utf8(expected.stdout).unwrap().trim()
+        "48314d9e5be9cc03de5362e855b4a3e90c59b21798d53400a4852e104f4f3f5f"
     );
     assert_ne!(lock_identity(socket, pid), lock_identity(socket, "124"));
     assert_ne!(

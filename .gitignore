@@ -1,59 +1,17 @@
-# Byte-compiled / optimized / DLL files
-__pycache__/
-*.py[cod]
-*$py.class
+# Rust build output and the placed runtime binary
+/target/
+/bin/tmux-goto
 
-# C extensions
-*.so
+# Release assets built by scripts/release-assets.sh
+/dist/
 
-# Distribution / packaging
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
+# Placement lock and in-progress candidates (scripts/place-binary.sh)
+/.tmux-goto-place.lock
+/.tmux-goto-place.owner.*
+/.tmux-goto-place.reclaim.*
+/bin/.placing-*
 
-# Virtual environments
-.env
-.venv
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
-
-# Testing & Coverage
-.tox/
-.nox/
-.coverage
-.coverage.*
-nosetests.xml
-coverage.xml
-*.cover
-*.py,cover
-.hypothesis/
-.pytest_cache/
-htmlcov/
-
-# Type checking & Linters
-.mypy_cache/
-.dmypy.json
-dmypy.json
-.pyre/
-.pytype/
-.ruff_cache/
-
-# OS and Editor files
+# OS and editor files
 .DS_Store
 .DS_Store?
 ._*
@@ -69,16 +27,6 @@ Thumbs.db
 *.sublime-project
 *.sublime-workspace
 
-# Tmux temporary / runtime files
+# Tmux temporary and runtime files
 *.sock
 *.log
-
-# Rust build output and the placed runtime binary
-/target/
-/bin/tmux-goto
-
-# Placement lock and in-progress candidates (scripts/place-binary.sh)
-/.tmux-goto-place.lock
-/.tmux-goto-place.owner.*
-/.tmux-goto-place.reclaim.*
-/bin/.placing-*

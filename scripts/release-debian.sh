@@ -291,33 +291,36 @@ check_glibc() {
 # exist. OrbStack and qemu-user instead start a child that exits 127, which
 # makes Command::spawn disagree with a real machine.
 posix_spawn_missing_is_error() {
-  python3 - <<'PY'
-import ctypes
-import os
-import sys
+  ps_check_dir=$(mktemp -d)
+  cat > "$ps_check_dir/check.c" <<'EOF'
+#include <spawn.h>
+#include <sys/wait.h>
 
-libc = ctypes.CDLL("libc.so.6", use_errno=True)
-path = b"/no/such/tmux-goto-missing-executable"
-posix_spawn = libc.posix_spawn
-posix_spawn.argtypes = [
-    ctypes.POINTER(ctypes.c_int),
-    ctypes.c_char_p,
-    ctypes.c_void_p,
-    ctypes.c_void_p,
-    ctypes.POINTER(ctypes.c_char_p),
-    ctypes.POINTER(ctypes.c_char_p),
-]
-posix_spawn.restype = ctypes.c_int
-child = ctypes.c_int()
-argv = (ctypes.c_char_p * 2)(path, None)
-envp = (ctypes.c_char_p * 1)(None)
-rc = posix_spawn(ctypes.byref(child), path, None, None, argv, envp)
-if rc != 0:
-    sys.exit(0)
-_, status = os.waitpid(child.value, 0)
-code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1
-sys.exit(0 if code != 127 else 1)
-PY
+extern char **environ;
+
+int main(void) {
+    const char *path = "/no/such/tmux-goto-missing-executable";
+    char *const argv[] = {(char *)path, (char *)0};
+    pid_t child = 0;
+    int status = 0;
+    if (posix_spawn(&child, path, (const posix_spawn_file_actions_t *)0,
+                    (const posix_spawnattr_t *)0, argv, environ) != 0) {
+        return 0;
+    }
+    if (waitpid(child, &status, 0) < 0 || !WIFEXITED(status)) {
+        return 1;
+    }
+    return WEXITSTATUS(status) != 127 ? 0 : 1;
+}
+EOF
+  if ! cc -O2 -o "$ps_check_dir/check" "$ps_check_dir/check.c"; then
+    rm -rf "$ps_check_dir"
+    return 1
+  fi
+  "$ps_check_dir/check"
+  ps_rc=$?
+  rm -rf "$ps_check_dir"
+  return "$ps_rc"
 }
 
 run_direct_tests() {
