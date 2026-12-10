@@ -101,7 +101,7 @@ Any key matching `@[A-Za-z0-9_][A-Za-z0-9_-]*` works; unset or empty disables cu
 
 ## Bells and sound
 
-A pane with an unacknowledged bell shows `[!]` in its row gutter, and the selected pane shows `Bell: pending`. Opening the picker acknowledges the bell of the pane you came from (subject to the focus check below); bells received while the picker is open stay pending. The plugin never touches `pane-border-format`; to show the same mark on a pane border, add this fragment to your own format:
+A pane with an unacknowledged bell shows `[!]` in its row gutter, and the selected pane shows `Bell: pending`. Opening the picker acknowledges the bell of the pane you came from (subject to the focus check below); bells received while the picker is open stay pending. The plugin sets `pane-border-format` only on the picker pane itself; it never adds bell marks to your other panes' borders. To show the same mark on a pane border, add this fragment to your own format:
 
 ```tmux
 #{O/v:#{?#{==:#{option_name},@goto-bell-#{pane_id}},[!],}}
