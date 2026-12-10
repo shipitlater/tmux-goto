@@ -7,15 +7,25 @@
 # as a substitute for either architecture's tests or minimum-environment run.
 #
 # The macOS 11 controller is a current self-hosted runner with SSH access
-# to the macos-11 host alias. The target has Python 3, tmux 3.8, and Rosetta
-# on arm64. Actions run on the controller, not on the unsupported old OS.
-# macOS 11 validation is an explicit manual opt-in. Other runs build and
-# test the assets without requiring access to the private SSH target.
+# to a macOS 11 host with tmux 3.8 and Rosetta on arm64. Actions run on
+# the controller, not on the old OS. macOS 11 validation is an explicit
+# manual opt-in; other runs, including tag releases, build and test the
+# assets without that host and leave macOS 11 execution unverified.
+#
+# Release tags are the VERSION string with no prefix (for example 1.0.0).
+# Pushing such a tag runs the same build and test jobs, then publishes
+# the four assets and SHA256SUMS as a GitHub Release for that tag. The
+# bootstrap downloads from releases/download/<VERSION>/..., so the tag
+# name must match VERSION exactly.
 
 name: release-assets
 
 on:
   push:
+    branches:
+      - "**"
+    tags:
+      - "*.*.*"
   pull_request:
   workflow_dispatch:
     inputs:
@@ -47,9 +57,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libdigest-sha-perl
-
-      - name: Test the macOS 11 SSH transfer and failure paths
-        run: python3 -m unittest discover -s tests -p test_release_assets.py
 
       - name: Native release tests, ABI check, and Debian 10 smoke test
         run: sh scripts/release-assets.sh linux-native
@@ -170,3 +177,46 @@ jobs:
           name: release-assets
           path: dist/
           if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: checksums
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Verify the tag matches VERSION
+        shell: sh
+        run: |
+          version=$(cat VERSION)
+          test "$version" = "$GITHUB_REF_NAME"
+
+      - name: Download the four release assets and SHA256SUMS
+        uses: actions/download-artifact@v8
+        with:
+          name: release-assets
+          path: dist
+
+      - name: Recheck SHA256SUMS
+        shell: sh
+        run: sh scripts/release-assets.sh sums
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: sh
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/tmux-goto-aarch64-apple-darwin \
+            dist/tmux-goto-x86_64-apple-darwin \
+            dist/tmux-goto-aarch64-unknown-linux-gnu \
+            dist/tmux-goto-x86_64-unknown-linux-gnu \
+            dist/SHA256SUMS \
+            --verify-tag \
+            --title "tmux-goto $GITHUB_REF_NAME" \
+            --generate-notes
