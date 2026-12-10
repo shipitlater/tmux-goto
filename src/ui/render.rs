@@ -261,7 +261,7 @@ fn layout_widths(columns: usize, max_label_width: usize) -> (usize, usize) {
     let gutter = gutter_width();
     let available_extra =
         columns.saturating_sub(gutter + max_label_width + PATH_GAP + min_path_width);
-    // Same 30% split as the Python renderer. Column counts stay inside f64's exact integers.
+    // Column counts stay inside f64's exact integers, so this 30% split is exact.
     let shift = (available_extra as f64 * 0.30) as usize;
     let target_label_width = max_label_width + shift;
     let label_cap = columns.saturating_sub(gutter + PATH_GAP + min_path_width);
@@ -781,7 +781,7 @@ mod tests {
         assert!(wide.contains("\u{1b}[7m"));
 
         let hangul = "가나다라마바사아자차카타파하";
-        let long_path = format!("/Users/hyogeun/Library/macOS/{}Setup", "dir/".repeat(8));
+        let long_path = format!("/Users/example/Library/macOS/{}Setup", "dir/".repeat(8));
         let mut wide_name = base_node();
         wide_name.main_name = hangul.to_string();
         wide_name.display_name = hangul.to_string();
@@ -852,7 +852,7 @@ mod tests {
         session.original_name = "alpha".to_string();
         session.location = "alpha".to_string();
         session.custom_name.clear();
-        session.path = "/private/var/folders/yy/gyqdfvb11qq2pc5dcwq038dm0000gn/T/tmux-goto-baseline-bhvqfpv5/paths/short".to_string();
+        session.path = "/tmp/tmux-goto-test/paths/short".to_string();
 
         let mut window = base_node();
         kind(&mut window, NodeKind::Window, "%1");
@@ -934,7 +934,7 @@ mod tests {
 
     #[test]
     fn bell_gutter_keeps_index_path_and_flags() {
-        let long_path = format!("/Users/hyogeun/Library/macOS/{}Setup", "dir/".repeat(8));
+        let long_path = format!("/Users/example/Library/macOS/{}Setup", "dir/".repeat(8));
         let mut session = base_node();
         kind(&mut session, NodeKind::Session, "%1");
         session.main_name = "alpha".to_string();
@@ -1233,7 +1233,7 @@ mod tests {
     }
 
     fn list_panes_snapshot() -> crate::tree::Snapshot {
-        const PATH_ROOT: &str = "/private/var/folders/yy/gyqdfvb11qq2pc5dcwq038dm0000gn/T/tmux-goto-baseline-bhvqfpv5/paths";
+        const PATH_ROOT: &str = "/tmp/tmux-goto-test/paths";
         const PLAIN_CUSTOM: &str = "a\u{1}b\t c\u{7f}";
         let path = |suffix: &str| format!("{PATH_ROOT}/{suffix}");
         let rec = |session_id: &str,
@@ -1287,7 +1287,7 @@ mod tests {
                 1,
                 "%7",
                 1,
-                "Hyogeun-Mac-mini.local",
+                "Example-Mac-mini.local",
                 path("한글경로"),
                 0,
                 0,
@@ -1307,7 +1307,7 @@ mod tests {
                 1,
                 "%6",
                 0,
-                "Hyogeun-Mac-mini.local",
+                "Example-Mac-mini.local",
                 path("shared"),
                 1,
                 0,
@@ -1327,7 +1327,7 @@ mod tests {
                 0,
                 "%9",
                 1,
-                "Hyogeun-Mac-mini.local",
+                "Example-Mac-mini.local",
                 path("short"),
                 1,
                 1,
@@ -1347,7 +1347,7 @@ mod tests {
                 0,
                 "%0",
                 0,
-                "Hyogeun-Mac-mini.local",
+                "Example-Mac-mini.local",
                 path("short"),
                 0,
                 0,
@@ -1367,7 +1367,7 @@ mod tests {
                 1,
                 "%8",
                 1,
-                "Hyogeun-Mac-mini.local",
+                "Example-Mac-mini.local",
                 path("short"),
                 0,
                 0,
@@ -1387,7 +1387,7 @@ mod tests {
                 1,
                 "%2",
                 0,
-                "Hyogeun-Mac-mini.local",
+                "Example-Mac-mini.local",
                 path("short"),
                 1,
                 0,
@@ -1407,7 +1407,7 @@ mod tests {
                 1,
                 "%7",
                 1,
-                "Hyogeun-Mac-mini.local",
+                "Example-Mac-mini.local",
                 path("한글경로"),
                 0,
                 0,
@@ -1427,7 +1427,7 @@ mod tests {
                 1,
                 "%6",
                 0,
-                "Hyogeun-Mac-mini.local",
+                "Example-Mac-mini.local",
                 path("shared"),
                 1,
                 0,
@@ -1447,7 +1447,7 @@ mod tests {
                 0,
                 "%5",
                 1,
-                "Hyogeun-Mac-mini.local",
+                "Example-Mac-mini.local",
                 path("q \"dir\""),
                 0,
                 0,
@@ -1467,7 +1467,7 @@ mod tests {
                 0,
                 "%4",
                 0,
-                "Hyogeun-Mac-mini.local",
+                "Example-Mac-mini.local",
                 path("notes dir"),
                 1,
                 0,
@@ -1488,7 +1488,7 @@ mod tests {
                 "%3",
                 1,
                 "title with \"quotes\" and 한글",
-                path("Users/hyogeun/Library/macOS/Setup"),
+                path("Users/example/Library/macOS/Setup"),
                 0,
                 0,
                 "%10",
@@ -1507,7 +1507,7 @@ mod tests {
                 1,
                 "%1",
                 0,
-                "Hyogeun-Mac-mini.local",
+                "Example-Mac-mini.local",
                 path("short"),
                 1,
                 0,

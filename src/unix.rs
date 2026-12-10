@@ -25,7 +25,7 @@ impl Waited {
         self.exit_code == Some(0)
     }
 
-    /// Python `returncode`: a signal is reported as a negative number.
+    /// Exit status as a shell-style code: a signal is a negative number.
     pub(crate) fn shell_code(&self) -> i32 {
         if let Some(code) = self.exit_code {
             code

@@ -716,9 +716,9 @@ mod tests {
     const CALLER_SESSION: &str = "$1";
     const CALLER_WINDOW: &str = "@1";
     const CALLER_PANE: &str = "%1";
-    const HOST: &str = "Hyogeun-Mac-mini.local";
+    const HOST: &str = "Example-Mac-mini.local";
     const PATH_ROOT: &str =
-        "/private/var/folders/yy/gyqdfvb11qq2pc5dcwq038dm0000gn/T/tmux-goto-baseline-bhvqfpv5/paths";
+        "/tmp/tmux-goto-test/paths";
     const PLAIN_CUSTOM: &str = "a\u{1}b\t c\u{7f}";
 
     macro_rules! key {
@@ -1002,7 +1002,7 @@ mod tests {
                 "%3",
                 1,
                 "title with \"quotes\" and 한글",
-                path("Users/hyogeun/Library/macOS/Setup"),
+                path("Users/example/Library/macOS/Setup"),
                 0,
                 0,
                 "%10",

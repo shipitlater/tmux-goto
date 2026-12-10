@@ -192,7 +192,7 @@ impl InputDecoder {
         let mut end = 0;
         for (index, (byte_index, ch)) in buf.char_indices().enumerate() {
             end = byte_index + ch.len_utf8();
-            if index > 0 && (is_python_letter(ch) || ch == '~') {
+            if index > 0 && (is_letter(ch) || ch == '~') {
                 break;
             }
         }
@@ -267,8 +267,8 @@ fn read_u64(bytes: &[u8], index: &mut usize) -> Option<u64> {
         .ok()
 }
 
-/// Python `str.isalpha` is general category `L`.
-fn is_python_letter(ch: char) -> bool {
+/// Letter checks use general category `L`.
+fn is_letter(ch: char) -> bool {
     matches!(
         GeneralCategory::for_char(ch),
         GeneralCategory::UppercaseLetter
@@ -279,11 +279,11 @@ fn is_python_letter(ch: char) -> bool {
     )
 }
 
-/// Incremental UTF-8 with Python's `errors="replace"` rules.
+/// Incremental UTF-8 decoding with replacement on ill-formed input.
 ///
 /// A valid prefix stays buffered. An ill-formed byte is replaced without
 /// waiting. A surrogate prefix (`ED` plus `A0`–`BF`) stays buffered until the
-/// third byte arrives, matching CPython's incremental decoder.
+/// third byte arrives.
 #[derive(Debug)]
 struct Utf8Decoder {
     pending: Vec<u8>,

@@ -1018,7 +1018,7 @@ fn is_search_char(name: &str) -> bool {
     }
 }
 
-/// One Unicode scalar, printable the way Python `str.isprintable` is.
+/// One Unicode scalar that counts as printable.
 fn is_rename_char(name: &str) -> bool {
     let mut chars = name.chars();
     match (chars.next(), chars.next()) {

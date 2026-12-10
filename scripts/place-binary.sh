@@ -1,5 +1,5 @@
 #!/bin/sh
-# Shared binary placement for scripts/build-local.sh and the task 14 bootstrap.
+# Shared binary placement for scripts/build-local.sh and the download bootstrap.
 #
 # Usage:
 #   place-binary.sh local|download PLUGIN_ROOT PINNED_VERSION CANDIDATE [--] [command [args...]]
@@ -64,16 +64,16 @@
 #   If the start time cannot be read, a live kill -0 blocks reclaim until that
 #   pid exits. That can delay placement. It does not take a live owner's lock.
 #
-# Exit status (stable; task 14 maps these at the goto.tmux boundary):
+# Exit status (stable; callers map these at the goto.tmux boundary):
 #   0   Renamed CANDIDATE onto bin/tmux-goto. The optional command, if any,
 #       ran inside the lock and exited 0. The lock is released on the way out.
 #   10  VERSION inside the lock differs from PINNED_VERSION. The candidate is
 #       removed. Existing bin/tmux-goto is untouched. The optional command is
-#       not run. Task 14 maps this to exit 0 and must not install.
+#       not run. The bootstrap maps this to exit 0 and must not install.
 #   11  The lock was not acquired within LOCK_ACQUIRE_WAIT_SECONDS. The
 #       candidate is removed. The existing binary and any other owner's lock
-#       are untouched. The optional command is not run. Task 14 maps this to
-#       exit 0 and must not install.
+#       are untouched. The optional command is not run. The bootstrap maps
+#       this to exit 0 and must not install.
 #   12  download mode only: bin/tmux-goto already prints PINNED_VERSION. A
 #       candidate, if one was passed, is removed and the existing bytes stay.
 #       The optional command, if any, ran inside the lock and exited 0. No

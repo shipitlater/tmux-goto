@@ -161,7 +161,7 @@ pub fn format_title_display(custom_name: &str, orig_title: &str) -> String {
     }
 }
 
-/// Unicode full case folding, matching Python `str.casefold()`.
+/// Unicode full case folding.
 ///
 /// Mappings are the `C` and `F` rows of `CaseFolding.txt`. Turkic `T` mappings
 /// and normalization are not applied.
@@ -182,12 +182,12 @@ fn is_mark(ch: char) -> bool {
     )
 }
 
-/// Python `str.isalpha` is general category `L`, not the broader Alphabetic property.
+/// Letter checks use general category `L`, not the broader Alphabetic property.
 fn ends_escape(ch: char) -> bool {
-    ch == '~' || is_python_letter(ch)
+    ch == '~' || is_letter(ch)
 }
 
-fn is_python_letter(ch: char) -> bool {
+fn is_letter(ch: char) -> bool {
     matches!(
         GeneralCategory::for_char(ch),
         GeneralCategory::UppercaseLetter
@@ -205,8 +205,7 @@ mod tests {
         truncate_to_width, truncate_with_ellipsis,
     };
 
-    /// Python 3.14.9 / Unicode 16.0.0 baseline recorded by task 01.
-    const BASELINE_PYTHON: &str = "3.14.9";
+    /// Unicode 16.0.0 baseline. The ICU4X data versions below pin it.
     const BASELINE_UNICODE: &str = "16.0.0";
 
     /// ICU4X 2.0 character data is Unicode 16.0.0. Later 2.x releases move to
@@ -223,7 +222,6 @@ mod tests {
 
     #[test]
     fn unicode_baseline_and_crate_data_versions_are_recorded() {
-        assert_eq!(BASELINE_PYTHON, "3.14.9");
         assert_eq!(BASELINE_UNICODE, "16.0.0");
         assert_eq!(PROPERTIES_CRATE, "icu_properties");
         assert_eq!(PROPERTIES_VERSION, "2.0.1");
@@ -247,15 +245,15 @@ mod tests {
         assert_eq!(string_width("\u{1b}[32m한글\u{1b}[0m"), 4);
         assert_eq!(string_width("\u{1b}[0m"), 0);
         assert_eq!(
-            abbreviate_path("/Users/hyogeun/Library/macOS/Setup", 16),
+            abbreviate_path("/Users/example/Library/macOS/Setup", 16),
             "…/macOS/Setup"
         );
         assert_eq!(
-            abbreviate_path("/Users/hyogeun/Library/macOS/Setup", 8),
+            abbreviate_path("/Users/example/Library/macOS/Setup", 8),
             "…/Setup"
         );
         assert_eq!(
-            abbreviate_path("/Users/hyogeun/Library/macOS/Setup", 4),
+            abbreviate_path("/Users/example/Library/macOS/Setup", 4),
             "…/Se"
         );
         assert_eq!(abbreviate_path("한글/경로/마지막", 8), "…/마지막");
@@ -290,18 +288,18 @@ mod tests {
         }
 
         let paths = [
-            ("/Users/hyogeun/Library/macOS/Setup", 20, "…/macOS/Setup"),
-            ("/Users/hyogeun/Library/macOS/Setup", 16, "…/macOS/Setup"),
-            ("/Users/hyogeun/Library/macOS/Setup", 14, "…/macOS/Setup"),
-            ("/Users/hyogeun/Library/macOS/Setup", 8, "…/Setup"),
-            ("/Users/hyogeun/Library/macOS/Setup", 4, "…/Se"),
-            ("/Users/hyogeun/Library/macOS/Setup", 1, "…"),
+            ("/Users/example/Library/macOS/Setup", 20, "…/macOS/Setup"),
+            ("/Users/example/Library/macOS/Setup", 16, "…/macOS/Setup"),
+            ("/Users/example/Library/macOS/Setup", 14, "…/macOS/Setup"),
+            ("/Users/example/Library/macOS/Setup", 8, "…/Setup"),
+            ("/Users/example/Library/macOS/Setup", 4, "…/Se"),
+            ("/Users/example/Library/macOS/Setup", 1, "…"),
             ("/tmp/short", 20, "/tmp/short"),
             ("", 10, ""),
             ("한글/경로/마지막", 12, "…/마지막"),
             ("한글/경로/마지막", 8, "…/마지막"),
             ("/only-long-component-name", 10, "…/only-lon"),
-            ("/Users/hyogeun/Library/macOS/Setup", 0, ""),
+            ("/Users/example/Library/macOS/Setup", 0, ""),
         ];
         for (path, max_width, result) in paths {
             assert_eq!(

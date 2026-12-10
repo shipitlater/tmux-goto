@@ -13,11 +13,9 @@
 #     e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e
 #     built inside the same image because Debian 10's tmux package is 2.8
 #   macOS deployment target 11.0 for both architectures
-#   Development machine used to record the SDK (do not substitute another):
-#     Xcode 27.2 (build 27B52)
-#     MacOSX SDK 27.2
-#     /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk
-#   The macOS build fails unless xcodebuild and the SDK report this pin.
+#   Xcode 27.2 and MacOSX SDK 27.2, resolved through xcrun on the build
+#   machine. The macOS build fails unless xcodebuild and the SDK report
+#   this pin.
 #
 # Commands:
 #   sh scripts/release-assets.sh all
@@ -312,17 +310,15 @@ macos_release() {
   log "Xcode:"
   printf '%s\n' "$macos_xcode"
   macos_xcode_ok=0
-  macos_build_ok=0
   while IFS= read -r macos_line; do
     case "$macos_line" in
       "Xcode 27.2") macos_xcode_ok=1 ;;
-      "Build version 27B52") macos_build_ok=1 ;;
     esac
   done <<EOF
 $macos_xcode
 EOF
-  if [ "$macos_xcode_ok" -ne 1 ] || [ "$macos_build_ok" -ne 1 ]; then
-    fail "Xcode is not 27.2 (build 27B52)"
+  if [ "$macos_xcode_ok" -ne 1 ]; then
+    fail "Xcode is not 27.2"
   fi
   if [ "$macos_sdk_version" != 27.2 ]; then
     fail "MacOSX SDK is not 27.2 (found $macos_sdk_version)"

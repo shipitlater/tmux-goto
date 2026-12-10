@@ -11,7 +11,7 @@
 # newline. Placement then uses scripts/place-binary.sh in local mode with no
 # follow-up command. That script owns the shared lock, the VERSION recheck,
 # and the rename. See its header for the lock protocol and the exit statuses
-# task 14 maps.
+# this script passes through.
 #
 # Exit contract: any failure exits non-zero with one English line on stderr
 # and leaves an existing bin/tmux-goto in place. Status 10, 11, and 13 are

@@ -84,8 +84,7 @@ pub struct Output {
 }
 
 impl Output {
-    /// Process status as a Python `returncode`: zero or positive for exit,
-    /// negative for a signal.
+    /// Process exit status: zero or positive for exit, negative for a signal.
     pub fn code(&self) -> i32 {
         exit_code(&self.status)
     }

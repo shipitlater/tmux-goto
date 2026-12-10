@@ -1,6 +1,6 @@
 [package]
 name = "tmux-goto"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 publish = false
 
@@ -11,7 +11,7 @@ name = "handoff-driver"
 path = "tests/support/handoff.rs"
 
 [dependencies]
-# ICU4X 2.0 compiled data is Unicode 16.0, matching Python 3.14.9.
+# ICU4X 2.0 compiled data is Unicode 16.0.
 # Later 2.x releases ship Unicode 17 or 18, so the versions stay exact.
 icu_casemap = "=2.0.1"
 icu_properties = "=2.0.1"
