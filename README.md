@@ -263,18 +263,18 @@ tmux 3.8 and a built `bin/tmux-goto`.
 
 1. Set `VERSION` and the `Cargo.toml` version to the same `X.Y.Z`.
 2. Commit and merge to `main`.
-3. Create a tag with exactly that string, no `v` prefix, and push it:
+3. Create a tag `v` plus that string and push it:
 
    ```sh
-   git tag 1.0.0
-   git push origin 1.0.0
+   git tag v1.0.0
+   git push origin v1.0.0
    ```
 
 The release workflow then builds and tests all four assets on native
 runners, writes `SHA256SUMS`, and creates a GitHub Release for the tag with
 the four binaries and the checksums. The exact tag name matters: the
-bootstrap downloads from `releases/download/<VERSION>/...`, so the tag must
-equal `VERSION`.
+bootstrap downloads from `releases/download/v<VERSION>/...`, so the tag must
+be `v` plus `VERSION`.
 
 Linux assets are built and tested in a Debian 10 (glibc 2.28) image per
 architecture; macOS assets are built with deployment target 11.0 and tested

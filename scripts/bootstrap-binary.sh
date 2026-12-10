@@ -16,9 +16,10 @@
 # The asset comes from uname -s and uname -m. Unsupported OS or architecture
 # is not downloaded. origin is the stored remote.origin.url, normalized to a
 # GitHub owner/repo. url.*.insteadOf is not applied. The asset URL is
-# https://github.com/<owner>/<repo>/releases/download/<VERSION>/<asset>
-# and the sibling SHA256SUMS file. There is no latest-release lookup and no
-# cargo build fallback.
+# https://github.com/<owner>/<repo>/releases/download/v<VERSION>/<asset>
+# and the sibling SHA256SUMS file. The release tag is the letter v plus the
+# pinned VERSION string. There is no latest-release lookup and no cargo build
+# fallback.
 #
 # curl --disable is the first curl argument. Both downloads share one 30
 # second deadline. Each request gets the time still left as --max-time. When
@@ -478,8 +479,8 @@ fi
 candidate="$plugin_dir/bin/.placing-$$-$random_hex"
 sums_file="$plugin_dir/bin/.placing-$$-$random_hex.sums"
 curl_err="$plugin_dir/bin/.placing-$$.curlerr"
-asset_url="https://github.com/$owner/$repo/releases/download/$pinned/$asset"
-sums_url="https://github.com/$owner/$repo/releases/download/$pinned/SHA256SUMS"
+asset_url="https://github.com/$owner/$repo/releases/download/v$pinned/$asset"
+sums_url="https://github.com/$owner/$repo/releases/download/v$pinned/SHA256SUMS"
 
 now=$(date +%s 2>/dev/null) || fail "tmux-goto: download failed"
 case "$now" in

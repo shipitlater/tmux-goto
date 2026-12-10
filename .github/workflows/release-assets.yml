@@ -12,11 +12,11 @@
 # manual opt-in; other runs, including tag releases, build and test the
 # assets without that host and leave macOS 11 execution unverified.
 #
-# Release tags are the VERSION string with no prefix (for example 1.0.0).
-# Pushing such a tag runs the same build and test jobs, then publishes
-# the four assets and SHA256SUMS as a GitHub Release for that tag. The
-# bootstrap downloads from releases/download/<VERSION>/..., so the tag
-# name must match VERSION exactly.
+# Release tags are the letter v followed by the VERSION string (for
+# example v1.0.0). Pushing such a tag runs the same build and test jobs,
+# then publishes the four assets and SHA256SUMS as a GitHub Release for
+# that tag. The bootstrap downloads from releases/download/v<VERSION>/...,
+# so the tag name must be v plus VERSION.
 
 name: release-assets
 
@@ -194,7 +194,7 @@ jobs:
         shell: sh
         run: |
           version=$(cat VERSION)
-          test "$version" = "$GITHUB_REF_NAME"
+          test "v$version" = "$GITHUB_REF_NAME"
 
       - name: Download the four release assets and SHA256SUMS
         uses: actions/download-artifact@v8
