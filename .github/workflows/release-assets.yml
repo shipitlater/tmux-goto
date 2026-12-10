@@ -23,7 +23,7 @@ name: release-assets
 on:
   push:
     branches:
-      - "**"
+      - main
     tags:
       - "*.*.*"
   pull_request:
