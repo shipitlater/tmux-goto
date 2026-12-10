@@ -1,0 +1,2258 @@
+{
+  "baseline_sha256": "a6c806ec7c89e44b2e3b058eb8e5b8b277094674009ab6e647720cb3faef4a5e",
+  "caller": {
+    "session_id": "$1",
+    "window_id": "@1",
+    "pane_id": "%1",
+    "session_name": "alpha",
+    "window_name": "caller"
+  },
+  "picker_pane_id": "%10",
+  "other_modal_pane_id": "%9",
+  "records": [
+    {
+      "session_id": "$0",
+      "session_name": "zeta",
+      "session_windows": 2,
+      "window_id": "@4",
+      "window_index": 1,
+      "window_name": "shared",
+      "window_active": 1,
+      "pane_id": "%7",
+      "pane_index": 1,
+      "pane_title": "Example-Mac-mini.local",
+      "pane_current_command": "sleep",
+      "pane_current_path": "/tmp/tmux-goto-test/paths/한글경로",
+      "pane_active": 0,
+      "pane_modal_flag": 0,
+      "window_modal_pane": "",
+      "window_custom_name": "",
+      "pane_custom_name": "",
+      "pane_zoomed_flag": 0,
+      "pane_synchronized": 0
+    },
+    {
+      "session_id": "$0",
+      "session_name": "zeta",
+      "session_windows": 2,
+      "window_id": "@4",
+      "window_index": 1,
+      "window_name": "shared",
+      "window_active": 1,
+      "pane_id": "%6",
+      "pane_index": 0,
+      "pane_title": "Example-Mac-mini.local",
+      "pane_current_command": "sleep",
+      "pane_current_path": "/tmp/tmux-goto-test/paths/shared",
+      "pane_active": 1,
+      "pane_modal_flag": 0,
+      "window_modal_pane": "",
+      "window_custom_name": "",
+      "pane_custom_name": "",
+      "pane_zoomed_flag": 0,
+      "pane_synchronized": 0
+    },
+    {
+      "session_id": "$0",
+      "session_name": "zeta",
+      "session_windows": 2,
+      "window_id": "@0",
+      "window_index": 0,
+      "window_name": "plain",
+      "window_active": 0,
+      "pane_id": "%9",
+      "pane_index": 1,
+      "pane_title": "Example-Mac-mini.local",
+      "pane_current_command": "sleep",
+      "pane_current_path": "/tmp/tmux-goto-test/paths/short",
+      "pane_active": 1,
+      "pane_modal_flag": 1,
+      "window_modal_pane": "%9",
+      "window_custom_name": "a\u0001b\t c",
+      "pane_custom_name": "",
+      "pane_zoomed_flag": 0,
+      "pane_synchronized": 0
+    },
+    {
+      "session_id": "$0",
+      "session_name": "zeta",
+      "session_windows": 2,
+      "window_id": "@0",
+      "window_index": 0,
+      "window_name": "plain",
+      "window_active": 0,
+      "pane_id": "%0",
+      "pane_index": 0,
+      "pane_title": "Example-Mac-mini.local",
+      "pane_current_command": "sleep",
+      "pane_current_path": "/tmp/tmux-goto-test/paths/short",
+      "pane_active": 0,
+      "pane_modal_flag": 0,
+      "window_modal_pane": "%9",
+      "window_custom_name": "a\u0001b\t c",
+      "pane_custom_name": "  keep spaces  ",
+      "pane_zoomed_flag": 0,
+      "pane_synchronized": 0
+    },
+    {
+      "session_id": "$2",
+      "session_name": "mid",
+      "session_windows": 1,
+      "window_id": "@2",
+      "window_index": 0,
+      "window_name": "syncwin",
+      "window_active": 1,
+      "pane_id": "%8",
+      "pane_index": 1,
+      "pane_title": "Example-Mac-mini.local",
+      "pane_current_command": "sleep",
+      "pane_current_path": "/tmp/tmux-goto-test/paths/short",
+      "pane_active": 0,
+      "pane_modal_flag": 0,
+      "window_modal_pane": "",
+      "window_custom_name": "   ",
+      "pane_custom_name": "",
+      "pane_zoomed_flag": 0,
+      "pane_synchronized": 1
+    },
+    {
+      "session_id": "$2",
+      "session_name": "mid",
+      "session_windows": 1,
+      "window_id": "@2",
+      "window_index": 0,
+      "window_name": "syncwin",
+      "window_active": 1,
+      "pane_id": "%2",
+      "pane_index": 0,
+      "pane_title": "Example-Mac-mini.local",
+      "pane_current_command": "sleep",
+      "pane_current_path": "/tmp/tmux-goto-test/paths/short",
+      "pane_active": 1,
+      "pane_modal_flag": 0,
+      "window_modal_pane": "",
+      "window_custom_name": "   ",
+      "pane_custom_name": "",
+      "pane_zoomed_flag": 0,
+      "pane_synchronized": 1
+    },
+    {
+      "session_id": "$1",
+      "session_name": "alpha",
+      "session_windows": 3,
+      "window_id": "@4",
+      "window_index": 2,
+      "window_name": "shared",
+      "window_active": 1,
+      "pane_id": "%7",
+      "pane_index": 1,
+      "pane_title": "Example-Mac-mini.local",
+      "pane_current_command": "sleep",
+      "pane_current_path": "/tmp/tmux-goto-test/paths/한글경로",
+      "pane_active": 0,
+      "pane_modal_flag": 0,
+      "window_modal_pane": "",
+      "window_custom_name": "",
+      "pane_custom_name": "",
+      "pane_zoomed_flag": 0,
+      "pane_synchronized": 0
+    },
+    {
+      "session_id": "$1",
+      "session_name": "alpha",
+      "session_windows": 3,
+      "window_id": "@4",
+      "window_index": 2,
+      "window_name": "shared",
+      "window_active": 1,
+      "pane_id": "%6",
+      "pane_index": 0,
+      "pane_title": "Example-Mac-mini.local",
+      "pane_current_command": "sleep",
+      "pane_current_path": "/tmp/tmux-goto-test/paths/shared",
+      "pane_active": 1,
+      "pane_modal_flag": 0,
+      "window_modal_pane": "",
+      "window_custom_name": "",
+      "pane_custom_name": "",
+      "pane_zoomed_flag": 0,
+      "pane_synchronized": 0
+    },
+    {
+      "session_id": "$1",
+      "session_name": "alpha",
+      "session_windows": 3,
+      "window_id": "@3",
+      "window_index": 1,
+      "window_name": "notes",
+      "window_active": 0,
+      "pane_id": "%5",
+      "pane_index": 1,
+      "pane_title": "Example-Mac-mini.local",
+      "pane_current_command": "sleep",
+      "pane_current_path": "/tmp/tmux-goto-test/paths/q \"dir\"",
+      "pane_active": 0,
+      "pane_modal_flag": 0,
+      "window_modal_pane": "",
+      "window_custom_name": "",
+      "pane_custom_name": "sleep",
+      "pane_zoomed_flag": 0,
+      "pane_synchronized": 0
+    },
+    {
+      "session_id": "$1",
+      "session_name": "alpha",
+      "session_windows": 3,
+      "window_id": "@3",
+      "window_index": 1,
+      "window_name": "notes",
+      "window_active": 0,
+      "pane_id": "%4",
+      "pane_index": 0,
+      "pane_title": "Example-Mac-mini.local",
+      "pane_current_command": "sleep",
+      "pane_current_path": "/tmp/tmux-goto-test/paths/notes dir",
+      "pane_active": 1,
+      "pane_modal_flag": 0,
+      "window_modal_pane": "",
+      "window_custom_name": "",
+      "pane_custom_name": "",
+      "pane_zoomed_flag": 1,
+      "pane_synchronized": 0
+    },
+    {
+      "session_id": "$1",
+      "session_name": "alpha",
+      "session_windows": 3,
+      "window_id": "@1",
+      "window_index": 0,
+      "window_name": "caller",
+      "window_active": 1,
+      "pane_id": "%3",
+      "pane_index": 1,
+      "pane_title": "title with \"quotes\" and 한글",
+      "pane_current_command": "sleep",
+      "pane_current_path": "/tmp/tmux-goto-test/paths/Users/example/Library/macOS/Setup",
+      "pane_active": 0,
+      "pane_modal_flag": 0,
+      "window_modal_pane": "%10",
+      "window_custom_name": "  spaced  name  ",
+      "pane_custom_name": "custom pane",
+      "pane_zoomed_flag": 0,
+      "pane_synchronized": 0
+    },
+    {
+      "session_id": "$1",
+      "session_name": "alpha",
+      "session_windows": 3,
+      "window_id": "@1",
+      "window_index": 0,
+      "window_name": "caller",
+      "window_active": 1,
+      "pane_id": "%1",
+      "pane_index": 0,
+      "pane_title": "Example-Mac-mini.local",
+      "pane_current_command": "sleep",
+      "pane_current_path": "/tmp/tmux-goto-test/paths/short",
+      "pane_active": 1,
+      "pane_modal_flag": 0,
+      "window_modal_pane": "%10",
+      "window_custom_name": "  spaced  name  ",
+      "pane_custom_name": "",
+      "pane_zoomed_flag": 0,
+      "pane_synchronized": 0
+    }
+  ],
+  "nodes": [
+    {
+      "node_type": "session",
+      "key": [
+        "session",
+        "$1"
+      ],
+      "session_id": "$1",
+      "session_name": "alpha",
+      "window_id": "@1",
+      "window_index": 0,
+      "pane_id": "%1",
+      "pane_index": 0,
+      "target": "$1:@1.%1",
+      "target_pane_id": "%1",
+      "display_name": "alpha",
+      "original_name": "alpha",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/short",
+      "location": "alpha:0.0",
+      "is_active_window": false,
+      "is_active_pane": false,
+      "is_direct_match": true,
+      "prefix": "",
+      "label": "● alpha [3 windows]",
+      "tree_index": "●",
+      "main_name": "alpha",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": false,
+      "show_process": "",
+      "count_or_path": "3 windows",
+      "custom_name": ""
+    },
+    {
+      "node_type": "window",
+      "key": [
+        "window",
+        "$1",
+        "@1"
+      ],
+      "session_id": "$1",
+      "session_name": "alpha",
+      "window_id": "@1",
+      "window_index": 0,
+      "pane_id": "%1",
+      "pane_index": 0,
+      "target": "$1:@1.%1",
+      "target_pane_id": "%1",
+      "display_name": "  spaced  name  ",
+      "original_name": "caller",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/short",
+      "location": "alpha:0.0",
+      "is_active_window": true,
+      "is_active_pane": false,
+      "is_direct_match": true,
+      "prefix": "  ├─ ",
+      "label": "0:   spaced  name  *",
+      "tree_index": "  ├─ 0:",
+      "main_name": "@  spaced  name  ",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": false,
+      "show_process": "",
+      "count_or_path": "2 panes",
+      "custom_name": "  spaced  name  "
+    },
+    {
+      "node_type": "pane",
+      "key": [
+        "pane",
+        "$1",
+        "@1",
+        "%1"
+      ],
+      "session_id": "$1",
+      "session_name": "alpha",
+      "window_id": "@1",
+      "window_index": 0,
+      "pane_id": "%1",
+      "pane_index": 0,
+      "target": "$1:@1.%1",
+      "target_pane_id": "%1",
+      "display_name": "sleep",
+      "original_name": "Example-Mac-mini.local",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/short",
+      "location": "alpha:0.0",
+      "is_active_window": true,
+      "is_active_pane": true,
+      "is_direct_match": true,
+      "prefix": "  │  ├─ ",
+      "label": "0.0: sleep",
+      "tree_index": "  │  ├─ 0.0:",
+      "main_name": "sleep",
+      "is_current_location": true,
+      "is_zoomed": false,
+      "is_sync": false,
+      "show_process": "",
+      "count_or_path": "/tmp/tmux-goto-test/paths/short",
+      "custom_name": ""
+    },
+    {
+      "node_type": "pane",
+      "key": [
+        "pane",
+        "$1",
+        "@1",
+        "%3"
+      ],
+      "session_id": "$1",
+      "session_name": "alpha",
+      "window_id": "@1",
+      "window_index": 0,
+      "pane_id": "%3",
+      "pane_index": 1,
+      "target": "$1:@1.%3",
+      "target_pane_id": "%3",
+      "display_name": "custom pane",
+      "original_name": "title with \"quotes\" and 한글",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/Users/example/Library/macOS/Setup",
+      "location": "alpha:0.1",
+      "is_active_window": true,
+      "is_active_pane": false,
+      "is_direct_match": true,
+      "prefix": "  │  └─ ",
+      "label": "0.1: custom pane",
+      "tree_index": "  │  └─ 0.1:",
+      "main_name": "@custom pane",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": false,
+      "show_process": "sleep",
+      "count_or_path": "/tmp/tmux-goto-test/paths/Users/example/Library/macOS/Setup",
+      "custom_name": "custom pane"
+    },
+    {
+      "node_type": "window",
+      "key": [
+        "window",
+        "$1",
+        "@3"
+      ],
+      "session_id": "$1",
+      "session_name": "alpha",
+      "window_id": "@3",
+      "window_index": 1,
+      "pane_id": "%4",
+      "pane_index": 0,
+      "target": "$1:@3.%4",
+      "target_pane_id": "%4",
+      "display_name": "notes",
+      "original_name": "notes",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/notes dir",
+      "location": "alpha:1.0",
+      "is_active_window": false,
+      "is_active_pane": false,
+      "is_direct_match": true,
+      "prefix": "  ├─ ",
+      "label": "1: notes",
+      "tree_index": "  ├─ 1:",
+      "main_name": "notes",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": false,
+      "show_process": "",
+      "count_or_path": "2 panes",
+      "custom_name": ""
+    },
+    {
+      "node_type": "pane",
+      "key": [
+        "pane",
+        "$1",
+        "@3",
+        "%4"
+      ],
+      "session_id": "$1",
+      "session_name": "alpha",
+      "window_id": "@3",
+      "window_index": 1,
+      "pane_id": "%4",
+      "pane_index": 0,
+      "target": "$1:@3.%4",
+      "target_pane_id": "%4",
+      "display_name": "sleep",
+      "original_name": "Example-Mac-mini.local",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/notes dir",
+      "location": "alpha:1.0",
+      "is_active_window": false,
+      "is_active_pane": true,
+      "is_direct_match": true,
+      "prefix": "  │  ├─ ",
+      "label": "1.0: sleep",
+      "tree_index": "  │  ├─ 1.0:",
+      "main_name": "sleep",
+      "is_current_location": false,
+      "is_zoomed": true,
+      "is_sync": false,
+      "show_process": "",
+      "count_or_path": "/tmp/tmux-goto-test/paths/notes dir",
+      "custom_name": ""
+    },
+    {
+      "node_type": "pane",
+      "key": [
+        "pane",
+        "$1",
+        "@3",
+        "%5"
+      ],
+      "session_id": "$1",
+      "session_name": "alpha",
+      "window_id": "@3",
+      "window_index": 1,
+      "pane_id": "%5",
+      "pane_index": 1,
+      "target": "$1:@3.%5",
+      "target_pane_id": "%5",
+      "display_name": "sleep",
+      "original_name": "Example-Mac-mini.local",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/q \"dir\"",
+      "location": "alpha:1.1",
+      "is_active_window": false,
+      "is_active_pane": false,
+      "is_direct_match": true,
+      "prefix": "  │  └─ ",
+      "label": "1.1: sleep",
+      "tree_index": "  │  └─ 1.1:",
+      "main_name": "@sleep",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": false,
+      "show_process": "",
+      "count_or_path": "/tmp/tmux-goto-test/paths/q \"dir\"",
+      "custom_name": "sleep"
+    },
+    {
+      "node_type": "window",
+      "key": [
+        "window",
+        "$1",
+        "@4"
+      ],
+      "session_id": "$1",
+      "session_name": "alpha",
+      "window_id": "@4",
+      "window_index": 2,
+      "pane_id": "%6",
+      "pane_index": 0,
+      "target": "$1:@4.%6",
+      "target_pane_id": "%6",
+      "display_name": "shared",
+      "original_name": "shared",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/shared",
+      "location": "alpha:2.0",
+      "is_active_window": true,
+      "is_active_pane": false,
+      "is_direct_match": true,
+      "prefix": "  └─ ",
+      "label": "2: shared*",
+      "tree_index": "  └─ 2:",
+      "main_name": "shared",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": false,
+      "show_process": "",
+      "count_or_path": "2 panes",
+      "custom_name": ""
+    },
+    {
+      "node_type": "pane",
+      "key": [
+        "pane",
+        "$1",
+        "@4",
+        "%6"
+      ],
+      "session_id": "$1",
+      "session_name": "alpha",
+      "window_id": "@4",
+      "window_index": 2,
+      "pane_id": "%6",
+      "pane_index": 0,
+      "target": "$1:@4.%6",
+      "target_pane_id": "%6",
+      "display_name": "sleep",
+      "original_name": "Example-Mac-mini.local",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/shared",
+      "location": "alpha:2.0",
+      "is_active_window": true,
+      "is_active_pane": true,
+      "is_direct_match": true,
+      "prefix": "     ├─ ",
+      "label": "2.0: sleep",
+      "tree_index": "     ├─ 2.0:",
+      "main_name": "sleep",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": false,
+      "show_process": "",
+      "count_or_path": "/tmp/tmux-goto-test/paths/shared",
+      "custom_name": ""
+    },
+    {
+      "node_type": "pane",
+      "key": [
+        "pane",
+        "$1",
+        "@4",
+        "%7"
+      ],
+      "session_id": "$1",
+      "session_name": "alpha",
+      "window_id": "@4",
+      "window_index": 2,
+      "pane_id": "%7",
+      "pane_index": 1,
+      "target": "$1:@4.%7",
+      "target_pane_id": "%7",
+      "display_name": "sleep",
+      "original_name": "Example-Mac-mini.local",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/한글경로",
+      "location": "alpha:2.1",
+      "is_active_window": true,
+      "is_active_pane": false,
+      "is_direct_match": true,
+      "prefix": "     └─ ",
+      "label": "2.1: sleep",
+      "tree_index": "     └─ 2.1:",
+      "main_name": "sleep",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": false,
+      "show_process": "",
+      "count_or_path": "/tmp/tmux-goto-test/paths/한글경로",
+      "custom_name": ""
+    },
+    {
+      "node_type": "session",
+      "key": [
+        "session",
+        "$2"
+      ],
+      "session_id": "$2",
+      "session_name": "mid",
+      "window_id": "@2",
+      "window_index": 0,
+      "pane_id": "%2",
+      "pane_index": 0,
+      "target": "$2:@2.%2",
+      "target_pane_id": "%2",
+      "display_name": "mid",
+      "original_name": "mid",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/short",
+      "location": "mid:0.0",
+      "is_active_window": false,
+      "is_active_pane": false,
+      "is_direct_match": true,
+      "prefix": "",
+      "label": "● mid [1 window]",
+      "tree_index": "●",
+      "main_name": "mid",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": false,
+      "show_process": "",
+      "count_or_path": "1 window",
+      "custom_name": ""
+    },
+    {
+      "node_type": "window",
+      "key": [
+        "window",
+        "$2",
+        "@2"
+      ],
+      "session_id": "$2",
+      "session_name": "mid",
+      "window_id": "@2",
+      "window_index": 0,
+      "pane_id": "%2",
+      "pane_index": 0,
+      "target": "$2:@2.%2",
+      "target_pane_id": "%2",
+      "display_name": "   ",
+      "original_name": "syncwin",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/short",
+      "location": "mid:0.0",
+      "is_active_window": true,
+      "is_active_pane": false,
+      "is_direct_match": true,
+      "prefix": "  └─ ",
+      "label": "0:    *",
+      "tree_index": "  └─ 0:",
+      "main_name": "@   ",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": false,
+      "show_process": "",
+      "count_or_path": "2 panes",
+      "custom_name": "   "
+    },
+    {
+      "node_type": "pane",
+      "key": [
+        "pane",
+        "$2",
+        "@2",
+        "%2"
+      ],
+      "session_id": "$2",
+      "session_name": "mid",
+      "window_id": "@2",
+      "window_index": 0,
+      "pane_id": "%2",
+      "pane_index": 0,
+      "target": "$2:@2.%2",
+      "target_pane_id": "%2",
+      "display_name": "sleep",
+      "original_name": "Example-Mac-mini.local",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/short",
+      "location": "mid:0.0",
+      "is_active_window": true,
+      "is_active_pane": true,
+      "is_direct_match": true,
+      "prefix": "     ├─ ",
+      "label": "0.0: sleep",
+      "tree_index": "     ├─ 0.0:",
+      "main_name": "sleep",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": true,
+      "show_process": "",
+      "count_or_path": "/tmp/tmux-goto-test/paths/short",
+      "custom_name": ""
+    },
+    {
+      "node_type": "pane",
+      "key": [
+        "pane",
+        "$2",
+        "@2",
+        "%8"
+      ],
+      "session_id": "$2",
+      "session_name": "mid",
+      "window_id": "@2",
+      "window_index": 0,
+      "pane_id": "%8",
+      "pane_index": 1,
+      "target": "$2:@2.%8",
+      "target_pane_id": "%8",
+      "display_name": "sleep",
+      "original_name": "Example-Mac-mini.local",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/short",
+      "location": "mid:0.1",
+      "is_active_window": true,
+      "is_active_pane": false,
+      "is_direct_match": true,
+      "prefix": "     └─ ",
+      "label": "0.1: sleep",
+      "tree_index": "     └─ 0.1:",
+      "main_name": "sleep",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": true,
+      "show_process": "",
+      "count_or_path": "/tmp/tmux-goto-test/paths/short",
+      "custom_name": ""
+    },
+    {
+      "node_type": "session",
+      "key": [
+        "session",
+        "$0"
+      ],
+      "session_id": "$0",
+      "session_name": "zeta",
+      "window_id": "@4",
+      "window_index": 1,
+      "pane_id": "%6",
+      "pane_index": 0,
+      "target": "$0:@4.%6",
+      "target_pane_id": "%6",
+      "display_name": "zeta",
+      "original_name": "zeta",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/shared",
+      "location": "zeta:1.0",
+      "is_active_window": false,
+      "is_active_pane": false,
+      "is_direct_match": true,
+      "prefix": "",
+      "label": "● zeta [2 windows]",
+      "tree_index": "●",
+      "main_name": "zeta",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": false,
+      "show_process": "",
+      "count_or_path": "2 windows",
+      "custom_name": ""
+    },
+    {
+      "node_type": "window",
+      "key": [
+        "window",
+        "$0",
+        "@0"
+      ],
+      "session_id": "$0",
+      "session_name": "zeta",
+      "window_id": "@0",
+      "window_index": 0,
+      "pane_id": "%9",
+      "pane_index": 1,
+      "target": "$0:@0.%9",
+      "target_pane_id": "%9",
+      "display_name": "a\u0001b\t c",
+      "original_name": "plain",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/short",
+      "location": "zeta:0.1",
+      "is_active_window": false,
+      "is_active_pane": false,
+      "is_direct_match": true,
+      "prefix": "  ├─ ",
+      "label": "0: ab  c",
+      "tree_index": "  ├─ 0:",
+      "main_name": "@ab  c",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": false,
+      "show_process": "",
+      "count_or_path": "2 panes",
+      "custom_name": "a\u0001b\t c"
+    },
+    {
+      "node_type": "pane",
+      "key": [
+        "pane",
+        "$0",
+        "@0",
+        "%0"
+      ],
+      "session_id": "$0",
+      "session_name": "zeta",
+      "window_id": "@0",
+      "window_index": 0,
+      "pane_id": "%0",
+      "pane_index": 0,
+      "target": "$0:@0.%0",
+      "target_pane_id": "%0",
+      "display_name": "  keep spaces  ",
+      "original_name": "Example-Mac-mini.local",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/short",
+      "location": "zeta:0.0",
+      "is_active_window": false,
+      "is_active_pane": false,
+      "is_direct_match": true,
+      "prefix": "  │  ├─ ",
+      "label": "0.0:   keep spaces  ",
+      "tree_index": "  │  ├─ 0.0:",
+      "main_name": "@  keep spaces  ",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": false,
+      "show_process": "sleep",
+      "count_or_path": "/tmp/tmux-goto-test/paths/short",
+      "custom_name": "  keep spaces  "
+    },
+    {
+      "node_type": "pane",
+      "key": [
+        "pane",
+        "$0",
+        "@0",
+        "%9"
+      ],
+      "session_id": "$0",
+      "session_name": "zeta",
+      "window_id": "@0",
+      "window_index": 0,
+      "pane_id": "%9",
+      "pane_index": 1,
+      "target": "$0:@0.%9",
+      "target_pane_id": "%9",
+      "display_name": "sleep",
+      "original_name": "Example-Mac-mini.local",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/short",
+      "location": "zeta:0.1",
+      "is_active_window": false,
+      "is_active_pane": true,
+      "is_direct_match": true,
+      "prefix": "  │  └─ ",
+      "label": "0.1: sleep",
+      "tree_index": "  │  └─ 0.1:",
+      "main_name": "sleep",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": false,
+      "show_process": "",
+      "count_or_path": "/tmp/tmux-goto-test/paths/short",
+      "custom_name": ""
+    },
+    {
+      "node_type": "window",
+      "key": [
+        "window",
+        "$0",
+        "@4"
+      ],
+      "session_id": "$0",
+      "session_name": "zeta",
+      "window_id": "@4",
+      "window_index": 1,
+      "pane_id": "%6",
+      "pane_index": 0,
+      "target": "$0:@4.%6",
+      "target_pane_id": "%6",
+      "display_name": "shared",
+      "original_name": "shared",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/shared",
+      "location": "zeta:1.0",
+      "is_active_window": true,
+      "is_active_pane": false,
+      "is_direct_match": true,
+      "prefix": "  └─ ",
+      "label": "1: shared*",
+      "tree_index": "  └─ 1:",
+      "main_name": "shared",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": false,
+      "show_process": "",
+      "count_or_path": "2 panes",
+      "custom_name": ""
+    },
+    {
+      "node_type": "pane",
+      "key": [
+        "pane",
+        "$0",
+        "@4",
+        "%6"
+      ],
+      "session_id": "$0",
+      "session_name": "zeta",
+      "window_id": "@4",
+      "window_index": 1,
+      "pane_id": "%6",
+      "pane_index": 0,
+      "target": "$0:@4.%6",
+      "target_pane_id": "%6",
+      "display_name": "sleep",
+      "original_name": "Example-Mac-mini.local",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/shared",
+      "location": "zeta:1.0",
+      "is_active_window": true,
+      "is_active_pane": true,
+      "is_direct_match": true,
+      "prefix": "     ├─ ",
+      "label": "1.0: sleep",
+      "tree_index": "     ├─ 1.0:",
+      "main_name": "sleep",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": false,
+      "show_process": "",
+      "count_or_path": "/tmp/tmux-goto-test/paths/shared",
+      "custom_name": ""
+    },
+    {
+      "node_type": "pane",
+      "key": [
+        "pane",
+        "$0",
+        "@4",
+        "%7"
+      ],
+      "session_id": "$0",
+      "session_name": "zeta",
+      "window_id": "@4",
+      "window_index": 1,
+      "pane_id": "%7",
+      "pane_index": 1,
+      "target": "$0:@4.%7",
+      "target_pane_id": "%7",
+      "display_name": "sleep",
+      "original_name": "Example-Mac-mini.local",
+      "process": "sleep",
+      "path": "/tmp/tmux-goto-test/paths/한글경로",
+      "location": "zeta:1.1",
+      "is_active_window": true,
+      "is_active_pane": false,
+      "is_direct_match": true,
+      "prefix": "     └─ ",
+      "label": "1.1: sleep",
+      "tree_index": "     └─ 1.1:",
+      "main_name": "sleep",
+      "is_current_location": false,
+      "is_zoomed": false,
+      "is_sync": false,
+      "show_process": "",
+      "count_or_path": "/tmp/tmux-goto-test/paths/한글경로",
+      "custom_name": ""
+    }
+  ],
+  "initial_index": 2,
+  "initial_key": [
+    "pane",
+    "$1",
+    "@1",
+    "%1"
+  ],
+  "searches": {
+    "spaced": [
+      {
+        "key": [
+          "session",
+          "$1"
+        ],
+        "node_type": "session",
+        "is_direct_match": false,
+        "tree_index": "●",
+        "prefix": "",
+        "display_name": "alpha",
+        "main_name": "alpha",
+        "target": "$1:@1.%1"
+      },
+      {
+        "key": [
+          "window",
+          "$1",
+          "@1"
+        ],
+        "node_type": "window",
+        "is_direct_match": true,
+        "tree_index": "  └─ 0:",
+        "prefix": "  └─ ",
+        "display_name": "  spaced  name  ",
+        "main_name": "@  spaced  name  ",
+        "target": "$1:@1.%1"
+      }
+    ],
+    "SPACED": [
+      {
+        "key": [
+          "session",
+          "$1"
+        ],
+        "node_type": "session",
+        "is_direct_match": false,
+        "tree_index": "●",
+        "prefix": "",
+        "display_name": "alpha",
+        "main_name": "alpha",
+        "target": "$1:@1.%1"
+      },
+      {
+        "key": [
+          "window",
+          "$1",
+          "@1"
+        ],
+        "node_type": "window",
+        "is_direct_match": true,
+        "tree_index": "  └─ 0:",
+        "prefix": "  └─ ",
+        "display_name": "  spaced  name  ",
+        "main_name": "@  spaced  name  ",
+        "target": "$1:@1.%1"
+      }
+    ],
+    "quotes": [
+      {
+        "key": [
+          "session",
+          "$1"
+        ],
+        "node_type": "session",
+        "is_direct_match": false,
+        "tree_index": "●",
+        "prefix": "",
+        "display_name": "alpha",
+        "main_name": "alpha",
+        "target": "$1:@1.%1"
+      },
+      {
+        "key": [
+          "window",
+          "$1",
+          "@1"
+        ],
+        "node_type": "window",
+        "is_direct_match": false,
+        "tree_index": "  └─ 0:",
+        "prefix": "  └─ ",
+        "display_name": "  spaced  name  ",
+        "main_name": "@  spaced  name  ",
+        "target": "$1:@1.%1"
+      },
+      {
+        "key": [
+          "pane",
+          "$1",
+          "@1",
+          "%3"
+        ],
+        "node_type": "pane",
+        "is_direct_match": true,
+        "tree_index": "     └─ 0.1:",
+        "prefix": "     └─ ",
+        "display_name": "custom pane",
+        "main_name": "@custom pane",
+        "target": "$1:@1.%3"
+      }
+    ],
+    "shared": [
+      {
+        "key": [
+          "session",
+          "$1"
+        ],
+        "node_type": "session",
+        "is_direct_match": false,
+        "tree_index": "●",
+        "prefix": "",
+        "display_name": "alpha",
+        "main_name": "alpha",
+        "target": "$1:@1.%1"
+      },
+      {
+        "key": [
+          "window",
+          "$1",
+          "@4"
+        ],
+        "node_type": "window",
+        "is_direct_match": true,
+        "tree_index": "  └─ 2:",
+        "prefix": "  └─ ",
+        "display_name": "shared",
+        "main_name": "shared",
+        "target": "$1:@4.%6"
+      },
+      {
+        "key": [
+          "pane",
+          "$1",
+          "@4",
+          "%6"
+        ],
+        "node_type": "pane",
+        "is_direct_match": true,
+        "tree_index": "     └─ 2.0:",
+        "prefix": "     └─ ",
+        "display_name": "sleep",
+        "main_name": "sleep",
+        "target": "$1:@4.%6"
+      },
+      {
+        "key": [
+          "session",
+          "$0"
+        ],
+        "node_type": "session",
+        "is_direct_match": false,
+        "tree_index": "●",
+        "prefix": "",
+        "display_name": "zeta",
+        "main_name": "zeta",
+        "target": "$0:@4.%6"
+      },
+      {
+        "key": [
+          "window",
+          "$0",
+          "@4"
+        ],
+        "node_type": "window",
+        "is_direct_match": true,
+        "tree_index": "  └─ 1:",
+        "prefix": "  └─ ",
+        "display_name": "shared",
+        "main_name": "shared",
+        "target": "$0:@4.%6"
+      },
+      {
+        "key": [
+          "pane",
+          "$0",
+          "@4",
+          "%6"
+        ],
+        "node_type": "pane",
+        "is_direct_match": true,
+        "tree_index": "     └─ 1.0:",
+        "prefix": "     └─ ",
+        "display_name": "sleep",
+        "main_name": "sleep",
+        "target": "$0:@4.%6"
+      }
+    ],
+    "GLOBAL_SHOULD_NOT_APPLY": [],
+    "": [
+      {
+        "key": [
+          "session",
+          "$1"
+        ],
+        "node_type": "session",
+        "is_direct_match": true,
+        "tree_index": "●",
+        "prefix": "",
+        "display_name": "alpha",
+        "main_name": "alpha",
+        "target": "$1:@1.%1"
+      },
+      {
+        "key": [
+          "window",
+          "$1",
+          "@1"
+        ],
+        "node_type": "window",
+        "is_direct_match": true,
+        "tree_index": "  ├─ 0:",
+        "prefix": "  ├─ ",
+        "display_name": "  spaced  name  ",
+        "main_name": "@  spaced  name  ",
+        "target": "$1:@1.%1"
+      },
+      {
+        "key": [
+          "pane",
+          "$1",
+          "@1",
+          "%1"
+        ],
+        "node_type": "pane",
+        "is_direct_match": true,
+        "tree_index": "  │  ├─ 0.0:",
+        "prefix": "  │  ├─ ",
+        "display_name": "sleep",
+        "main_name": "sleep",
+        "target": "$1:@1.%1"
+      },
+      {
+        "key": [
+          "pane",
+          "$1",
+          "@1",
+          "%3"
+        ],
+        "node_type": "pane",
+        "is_direct_match": true,
+        "tree_index": "  │  └─ 0.1:",
+        "prefix": "  │  └─ ",
+        "display_name": "custom pane",
+        "main_name": "@custom pane",
+        "target": "$1:@1.%3"
+      },
+      {
+        "key": [
+          "window",
+          "$1",
+          "@3"
+        ],
+        "node_type": "window",
+        "is_direct_match": true,
+        "tree_index": "  ├─ 1:",
+        "prefix": "  ├─ ",
+        "display_name": "notes",
+        "main_name": "notes",
+        "target": "$1:@3.%4"
+      },
+      {
+        "key": [
+          "pane",
+          "$1",
+          "@3",
+          "%4"
+        ],
+        "node_type": "pane",
+        "is_direct_match": true,
+        "tree_index": "  │  ├─ 1.0:",
+        "prefix": "  │  ├─ ",
+        "display_name": "sleep",
+        "main_name": "sleep",
+        "target": "$1:@3.%4"
+      },
+      {
+        "key": [
+          "pane",
+          "$1",
+          "@3",
+          "%5"
+        ],
+        "node_type": "pane",
+        "is_direct_match": true,
+        "tree_index": "  │  └─ 1.1:",
+        "prefix": "  │  └─ ",
+        "display_name": "sleep",
+        "main_name": "@sleep",
+        "target": "$1:@3.%5"
+      },
+      {
+        "key": [
+          "window",
+          "$1",
+          "@4"
+        ],
+        "node_type": "window",
+        "is_direct_match": true,
+        "tree_index": "  └─ 2:",
+        "prefix": "  └─ ",
+        "display_name": "shared",
+        "main_name": "shared",
+        "target": "$1:@4.%6"
+      },
+      {
+        "key": [
+          "pane",
+          "$1",
+          "@4",
+          "%6"
+        ],
+        "node_type": "pane",
+        "is_direct_match": true,
+        "tree_index": "     ├─ 2.0:",
+        "prefix": "     ├─ ",
+        "display_name": "sleep",
+        "main_name": "sleep",
+        "target": "$1:@4.%6"
+      },
+      {
+        "key": [
+          "pane",
+          "$1",
+          "@4",
+          "%7"
+        ],
+        "node_type": "pane",
+        "is_direct_match": true,
+        "tree_index": "     └─ 2.1:",
+        "prefix": "     └─ ",
+        "display_name": "sleep",
+        "main_name": "sleep",
+        "target": "$1:@4.%7"
+      },
+      {
+        "key": [
+          "session",
+          "$2"
+        ],
+        "node_type": "session",
+        "is_direct_match": true,
+        "tree_index": "●",
+        "prefix": "",
+        "display_name": "mid",
+        "main_name": "mid",
+        "target": "$2:@2.%2"
+      },
+      {
+        "key": [
+          "window",
+          "$2",
+          "@2"
+        ],
+        "node_type": "window",
+        "is_direct_match": true,
+        "tree_index": "  └─ 0:",
+        "prefix": "  └─ ",
+        "display_name": "   ",
+        "main_name": "@   ",
+        "target": "$2:@2.%2"
+      },
+      {
+        "key": [
+          "pane",
+          "$2",
+          "@2",
+          "%2"
+        ],
+        "node_type": "pane",
+        "is_direct_match": true,
+        "tree_index": "     ├─ 0.0:",
+        "prefix": "     ├─ ",
+        "display_name": "sleep",
+        "main_name": "sleep",
+        "target": "$2:@2.%2"
+      },
+      {
+        "key": [
+          "pane",
+          "$2",
+          "@2",
+          "%8"
+        ],
+        "node_type": "pane",
+        "is_direct_match": true,
+        "tree_index": "     └─ 0.1:",
+        "prefix": "     └─ ",
+        "display_name": "sleep",
+        "main_name": "sleep",
+        "target": "$2:@2.%8"
+      },
+      {
+        "key": [
+          "session",
+          "$0"
+        ],
+        "node_type": "session",
+        "is_direct_match": true,
+        "tree_index": "●",
+        "prefix": "",
+        "display_name": "zeta",
+        "main_name": "zeta",
+        "target": "$0:@4.%6"
+      },
+      {
+        "key": [
+          "window",
+          "$0",
+          "@0"
+        ],
+        "node_type": "window",
+        "is_direct_match": true,
+        "tree_index": "  ├─ 0:",
+        "prefix": "  ├─ ",
+        "display_name": "a\u0001b\t c",
+        "main_name": "@ab  c",
+        "target": "$0:@0.%9"
+      },
+      {
+        "key": [
+          "pane",
+          "$0",
+          "@0",
+          "%0"
+        ],
+        "node_type": "pane",
+        "is_direct_match": true,
+        "tree_index": "  │  ├─ 0.0:",
+        "prefix": "  │  ├─ ",
+        "display_name": "  keep spaces  ",
+        "main_name": "@  keep spaces  ",
+        "target": "$0:@0.%0"
+      },
+      {
+        "key": [
+          "pane",
+          "$0",
+          "@0",
+          "%9"
+        ],
+        "node_type": "pane",
+        "is_direct_match": true,
+        "tree_index": "  │  └─ 0.1:",
+        "prefix": "  │  └─ ",
+        "display_name": "sleep",
+        "main_name": "sleep",
+        "target": "$0:@0.%9"
+      },
+      {
+        "key": [
+          "window",
+          "$0",
+          "@4"
+        ],
+        "node_type": "window",
+        "is_direct_match": true,
+        "tree_index": "  └─ 1:",
+        "prefix": "  └─ ",
+        "display_name": "shared",
+        "main_name": "shared",
+        "target": "$0:@4.%6"
+      },
+      {
+        "key": [
+          "pane",
+          "$0",
+          "@4",
+          "%6"
+        ],
+        "node_type": "pane",
+        "is_direct_match": true,
+        "tree_index": "     ├─ 1.0:",
+        "prefix": "     ├─ ",
+        "display_name": "sleep",
+        "main_name": "sleep",
+        "target": "$0:@4.%6"
+      },
+      {
+        "key": [
+          "pane",
+          "$0",
+          "@4",
+          "%7"
+        ],
+        "node_type": "pane",
+        "is_direct_match": true,
+        "tree_index": "     └─ 1.1:",
+        "prefix": "     └─ ",
+        "display_name": "sleep",
+        "main_name": "sleep",
+        "target": "$0:@4.%7"
+      }
+    ]
+  },
+  "search_state": {
+    "parent_match_drops_previous_selection": {
+      "query": "spaced",
+      "previous_key": [
+        "pane",
+        "$1",
+        "@4",
+        "%7"
+      ],
+      "current_index": 1,
+      "current_key": [
+        "window",
+        "$1",
+        "@1"
+      ],
+      "visible_keys": [
+        [
+          "session",
+          "$1"
+        ],
+        [
+          "window",
+          "$1",
+          "@1"
+        ]
+      ],
+      "direct_keys": [
+        [
+          "window",
+          "$1",
+          "@1"
+        ]
+      ]
+    },
+    "dropped_selection_moves_to_first_direct": {
+      "query": "shared",
+      "previous_key": [
+        "window",
+        "$1",
+        "@3"
+      ],
+      "current_index": 1,
+      "current_key": [
+        "window",
+        "$1",
+        "@4"
+      ],
+      "note": "previous window is not in the filtered tree, so selection moves"
+    },
+    "visible_selection_kept": {
+      "query": "shared",
+      "previous_key": [
+        "window",
+        "$1",
+        "@4"
+      ],
+      "current_index": 1,
+      "current_key": [
+        "window",
+        "$1",
+        "@4"
+      ]
+    }
+  },
+  "navigation": [
+    {
+      "fn": "jump_window_next",
+      "from_label": "alpha_session",
+      "from_index": 0,
+      "from_key": [
+        "session",
+        "$1"
+      ],
+      "result_index": 1,
+      "result_key": [
+        "window",
+        "$1",
+        "@1"
+      ]
+    },
+    {
+      "fn": "jump_window_next",
+      "from_label": "mid_session",
+      "from_index": 10,
+      "from_key": [
+        "session",
+        "$2"
+      ],
+      "result_index": 11,
+      "result_key": [
+        "window",
+        "$2",
+        "@2"
+      ]
+    },
+    {
+      "fn": "jump_window_next",
+      "from_label": "zeta_session",
+      "from_index": 14,
+      "from_key": [
+        "session",
+        "$0"
+      ],
+      "result_index": 15,
+      "result_key": [
+        "window",
+        "$0",
+        "@0"
+      ]
+    },
+    {
+      "fn": "jump_window_next",
+      "from_label": "caller_pane",
+      "from_index": 2,
+      "from_key": [
+        "pane",
+        "$1",
+        "@1",
+        "%1"
+      ],
+      "result_index": 4,
+      "result_key": [
+        "window",
+        "$1",
+        "@3"
+      ]
+    },
+    {
+      "fn": "jump_window_next",
+      "from_label": "notes_window",
+      "from_index": 4,
+      "from_key": [
+        "window",
+        "$1",
+        "@3"
+      ],
+      "result_index": 7,
+      "result_key": [
+        "window",
+        "$1",
+        "@4"
+      ]
+    },
+    {
+      "fn": "jump_window_next",
+      "from_label": "alpha_shared_pane",
+      "from_index": 9,
+      "from_key": [
+        "pane",
+        "$1",
+        "@4",
+        "%7"
+      ],
+      "result_index": 11,
+      "result_key": [
+        "window",
+        "$2",
+        "@2"
+      ]
+    },
+    {
+      "fn": "jump_window_next",
+      "from_label": "zeta_plain_window",
+      "from_index": 15,
+      "from_key": [
+        "window",
+        "$0",
+        "@0"
+      ],
+      "result_index": 18,
+      "result_key": [
+        "window",
+        "$0",
+        "@4"
+      ]
+    },
+    {
+      "fn": "jump_window_next",
+      "from_label": "last_node",
+      "from_index": 20,
+      "from_key": [
+        "pane",
+        "$0",
+        "@4",
+        "%7"
+      ],
+      "result_index": 20,
+      "result_key": [
+        "pane",
+        "$0",
+        "@4",
+        "%7"
+      ]
+    },
+    {
+      "fn": "jump_window_prev",
+      "from_label": "alpha_session",
+      "from_index": 0,
+      "from_key": [
+        "session",
+        "$1"
+      ],
+      "result_index": 0,
+      "result_key": [
+        "session",
+        "$1"
+      ]
+    },
+    {
+      "fn": "jump_window_prev",
+      "from_label": "mid_session",
+      "from_index": 10,
+      "from_key": [
+        "session",
+        "$2"
+      ],
+      "result_index": 7,
+      "result_key": [
+        "window",
+        "$1",
+        "@4"
+      ]
+    },
+    {
+      "fn": "jump_window_prev",
+      "from_label": "zeta_session",
+      "from_index": 14,
+      "from_key": [
+        "session",
+        "$0"
+      ],
+      "result_index": 11,
+      "result_key": [
+        "window",
+        "$2",
+        "@2"
+      ]
+    },
+    {
+      "fn": "jump_window_prev",
+      "from_label": "caller_pane",
+      "from_index": 2,
+      "from_key": [
+        "pane",
+        "$1",
+        "@1",
+        "%1"
+      ],
+      "result_index": 2,
+      "result_key": [
+        "pane",
+        "$1",
+        "@1",
+        "%1"
+      ]
+    },
+    {
+      "fn": "jump_window_prev",
+      "from_label": "notes_window",
+      "from_index": 4,
+      "from_key": [
+        "window",
+        "$1",
+        "@3"
+      ],
+      "result_index": 1,
+      "result_key": [
+        "window",
+        "$1",
+        "@1"
+      ]
+    },
+    {
+      "fn": "jump_window_prev",
+      "from_label": "alpha_shared_pane",
+      "from_index": 9,
+      "from_key": [
+        "pane",
+        "$1",
+        "@4",
+        "%7"
+      ],
+      "result_index": 4,
+      "result_key": [
+        "window",
+        "$1",
+        "@3"
+      ]
+    },
+    {
+      "fn": "jump_window_prev",
+      "from_label": "zeta_plain_window",
+      "from_index": 15,
+      "from_key": [
+        "window",
+        "$0",
+        "@0"
+      ],
+      "result_index": 11,
+      "result_key": [
+        "window",
+        "$2",
+        "@2"
+      ]
+    },
+    {
+      "fn": "jump_window_prev",
+      "from_label": "last_node",
+      "from_index": 20,
+      "from_key": [
+        "pane",
+        "$0",
+        "@4",
+        "%7"
+      ],
+      "result_index": 15,
+      "result_key": [
+        "window",
+        "$0",
+        "@0"
+      ]
+    },
+    {
+      "fn": "jump_session_next",
+      "from_label": "alpha_session",
+      "from_index": 0,
+      "from_key": [
+        "session",
+        "$1"
+      ],
+      "result_index": 10,
+      "result_key": [
+        "session",
+        "$2"
+      ]
+    },
+    {
+      "fn": "jump_session_next",
+      "from_label": "mid_session",
+      "from_index": 10,
+      "from_key": [
+        "session",
+        "$2"
+      ],
+      "result_index": 14,
+      "result_key": [
+        "session",
+        "$0"
+      ]
+    },
+    {
+      "fn": "jump_session_next",
+      "from_label": "zeta_session",
+      "from_index": 14,
+      "from_key": [
+        "session",
+        "$0"
+      ],
+      "result_index": 14,
+      "result_key": [
+        "session",
+        "$0"
+      ]
+    },
+    {
+      "fn": "jump_session_next",
+      "from_label": "caller_pane",
+      "from_index": 2,
+      "from_key": [
+        "pane",
+        "$1",
+        "@1",
+        "%1"
+      ],
+      "result_index": 10,
+      "result_key": [
+        "session",
+        "$2"
+      ]
+    },
+    {
+      "fn": "jump_session_next",
+      "from_label": "notes_window",
+      "from_index": 4,
+      "from_key": [
+        "window",
+        "$1",
+        "@3"
+      ],
+      "result_index": 10,
+      "result_key": [
+        "session",
+        "$2"
+      ]
+    },
+    {
+      "fn": "jump_session_next",
+      "from_label": "alpha_shared_pane",
+      "from_index": 9,
+      "from_key": [
+        "pane",
+        "$1",
+        "@4",
+        "%7"
+      ],
+      "result_index": 10,
+      "result_key": [
+        "session",
+        "$2"
+      ]
+    },
+    {
+      "fn": "jump_session_next",
+      "from_label": "zeta_plain_window",
+      "from_index": 15,
+      "from_key": [
+        "window",
+        "$0",
+        "@0"
+      ],
+      "result_index": 15,
+      "result_key": [
+        "window",
+        "$0",
+        "@0"
+      ]
+    },
+    {
+      "fn": "jump_session_next",
+      "from_label": "last_node",
+      "from_index": 20,
+      "from_key": [
+        "pane",
+        "$0",
+        "@4",
+        "%7"
+      ],
+      "result_index": 20,
+      "result_key": [
+        "pane",
+        "$0",
+        "@4",
+        "%7"
+      ]
+    },
+    {
+      "fn": "jump_session_prev",
+      "from_label": "alpha_session",
+      "from_index": 0,
+      "from_key": [
+        "session",
+        "$1"
+      ],
+      "result_index": 0,
+      "result_key": [
+        "session",
+        "$1"
+      ]
+    },
+    {
+      "fn": "jump_session_prev",
+      "from_label": "mid_session",
+      "from_index": 10,
+      "from_key": [
+        "session",
+        "$2"
+      ],
+      "result_index": 0,
+      "result_key": [
+        "session",
+        "$1"
+      ]
+    },
+    {
+      "fn": "jump_session_prev",
+      "from_label": "zeta_session",
+      "from_index": 14,
+      "from_key": [
+        "session",
+        "$0"
+      ],
+      "result_index": 10,
+      "result_key": [
+        "session",
+        "$2"
+      ]
+    },
+    {
+      "fn": "jump_session_prev",
+      "from_label": "caller_pane",
+      "from_index": 2,
+      "from_key": [
+        "pane",
+        "$1",
+        "@1",
+        "%1"
+      ],
+      "result_index": 2,
+      "result_key": [
+        "pane",
+        "$1",
+        "@1",
+        "%1"
+      ]
+    },
+    {
+      "fn": "jump_session_prev",
+      "from_label": "notes_window",
+      "from_index": 4,
+      "from_key": [
+        "window",
+        "$1",
+        "@3"
+      ],
+      "result_index": 4,
+      "result_key": [
+        "window",
+        "$1",
+        "@3"
+      ]
+    },
+    {
+      "fn": "jump_session_prev",
+      "from_label": "alpha_shared_pane",
+      "from_index": 9,
+      "from_key": [
+        "pane",
+        "$1",
+        "@4",
+        "%7"
+      ],
+      "result_index": 9,
+      "result_key": [
+        "pane",
+        "$1",
+        "@4",
+        "%7"
+      ]
+    },
+    {
+      "fn": "jump_session_prev",
+      "from_label": "zeta_plain_window",
+      "from_index": 15,
+      "from_key": [
+        "window",
+        "$0",
+        "@0"
+      ],
+      "result_index": 10,
+      "result_key": [
+        "session",
+        "$2"
+      ]
+    },
+    {
+      "fn": "jump_session_prev",
+      "from_label": "last_node",
+      "from_index": 20,
+      "from_key": [
+        "pane",
+        "$0",
+        "@4",
+        "%7"
+      ],
+      "result_index": 10,
+      "result_key": [
+        "session",
+        "$2"
+      ]
+    }
+  ],
+  "display": {
+    "string_width": [
+      {
+        "text": "abc",
+        "width": 3
+      },
+      {
+        "text": "한글",
+        "width": 4
+      },
+      {
+        "text": "é",
+        "width": 1
+      },
+      {
+        "text": "́",
+        "width": 0
+      },
+      {
+        "text": "가̈",
+        "width": 2
+      },
+      {
+        "text": "Ａ",
+        "width": 2
+      },
+      {
+        "text": "●",
+        "width": 1
+      },
+      {
+        "text": "\u001b[31mred\u001b[0m",
+        "width": 3
+      },
+      {
+        "text": "\u001b[1;34m●\u001b[0m",
+        "width": 1
+      },
+      {
+        "text": "\u001b[32m한글\u001b[0m",
+        "width": 4
+      },
+      {
+        "text": "AＡ",
+        "width": 3
+      },
+      {
+        "text": "\u001b[0m",
+        "width": 0
+      }
+    ],
+    "abbreviate_path": [
+      {
+        "path": "/Users/example/Library/macOS/Setup",
+        "max_width": 20,
+        "result": "…/macOS/Setup",
+        "result_width": 13
+      },
+      {
+        "path": "/Users/example/Library/macOS/Setup",
+        "max_width": 16,
+        "result": "…/macOS/Setup",
+        "result_width": 13
+      },
+      {
+        "path": "/Users/example/Library/macOS/Setup",
+        "max_width": 14,
+        "result": "…/macOS/Setup",
+        "result_width": 13
+      },
+      {
+        "path": "/Users/example/Library/macOS/Setup",
+        "max_width": 8,
+        "result": "…/Setup",
+        "result_width": 7
+      },
+      {
+        "path": "/Users/example/Library/macOS/Setup",
+        "max_width": 4,
+        "result": "…/Se",
+        "result_width": 4
+      },
+      {
+        "path": "/Users/example/Library/macOS/Setup",
+        "max_width": 1,
+        "result": "…",
+        "result_width": 1
+      },
+      {
+        "path": "/tmp/short",
+        "max_width": 20,
+        "result": "/tmp/short",
+        "result_width": 10
+      },
+      {
+        "path": "",
+        "max_width": 10,
+        "result": "",
+        "result_width": 0
+      },
+      {
+        "path": "한글/경로/마지막",
+        "max_width": 12,
+        "result": "…/마지막",
+        "result_width": 8
+      },
+      {
+        "path": "한글/경로/마지막",
+        "max_width": 8,
+        "result": "…/마지막",
+        "result_width": 8
+      },
+      {
+        "path": "/only-long-component-name",
+        "max_width": 10,
+        "result": "…/only-lon",
+        "result_width": 10
+      },
+      {
+        "path": "/Users/example/Library/macOS/Setup",
+        "max_width": 0,
+        "result": "",
+        "result_width": 0
+      }
+    ],
+    "sanitize_text": [
+      {
+        "text": "  a  b  ",
+        "result": "  a  b  "
+      },
+      {
+        "text": "a\nb\tc",
+        "result": "a b c"
+      },
+      {
+        "text": "a\u0001b\t c",
+        "result": "ab  c"
+      },
+      {
+        "text": "한글 \u001b[31m",
+        "result": "한글 [31m"
+      },
+      {
+        "text": "  spaced  name  ",
+        "result": "  spaced  name  "
+      },
+      {
+        "text": "   ",
+        "result": "   "
+      },
+      {
+        "text": "",
+        "result": ""
+      }
+    ],
+    "format_title_display": [
+      {
+        "custom_name": "custom",
+        "orig_title": "orig",
+        "result": "@custom (orig)"
+      },
+      {
+        "custom_name": "same",
+        "orig_title": "same",
+        "result": "@same"
+      },
+      {
+        "custom_name": "",
+        "orig_title": "orig",
+        "result": "orig"
+      },
+      {
+        "custom_name": "custom",
+        "orig_title": "",
+        "result": "@custom"
+      },
+      {
+        "custom_name": "  x  ",
+        "orig_title": "  x  ",
+        "result": "@x"
+      },
+      {
+        "custom_name": "  x  ",
+        "orig_title": "y",
+        "result": "@x (y)"
+      },
+      {
+        "custom_name": "custom",
+        "orig_title": "custom ",
+        "result": "@custom"
+      }
+    ]
+  }
+}

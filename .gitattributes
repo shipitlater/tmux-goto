@@ -6,3 +6,6 @@
 *.tmux text eol=lf
 *.py text eol=lf
 *.md text eol=lf
+
+# Picker frames include CR as part of the ANSI sequence, not as a source ending.
+src/ui/testdata/*.frame -text

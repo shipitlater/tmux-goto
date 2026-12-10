@@ -1,0 +1,222 @@
+# Repeat the release-asset build, tests, ABI checks, and Linux glibc 2.28
+# execution from scripts/release-assets.sh. Image digests and the deployment
+# target live in that script.
+#
+# Each Linux runner runs release tests and Debian 10 validation for its own
+# architecture. Both native jobs must pass; user-mode emulation is not used
+# as a substitute for either architecture's tests or minimum-environment run.
+#
+# The macOS 11 controller is a current self-hosted runner with SSH access
+# to a macOS 11 host with tmux 3.8 and Rosetta on arm64. Actions run on
+# the controller, not on the old OS. macOS 11 validation is an explicit
+# manual opt-in; other runs, including tag releases, build and test the
+# assets without that host and leave macOS 11 execution unverified.
+#
+# Release tags are the letter v followed by the VERSION string (for
+# example v1.0.0). Pushing such a tag runs the same build and test jobs,
+# then publishes the four assets and SHA256SUMS as a GitHub Release for
+# that tag. The bootstrap downloads from releases/download/v<VERSION>/...,
+# so the tag name must be v plus VERSION.
+
+name: release-assets
+
+on:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "*.*.*"
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      validate_macos_11:
+        description: Run macOS 11 SSH validation; otherwise its runtime remains unverified
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            asset: tmux-goto-x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            asset: tmux-goto-aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Prepare checksum tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdigest-sha-perl
+
+      - name: Native release tests, ABI check, and Debian 10 smoke test
+        run: sh scripts/release-assets.sh linux-native
+
+      - name: Upload the native asset
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  macos:
+    runs-on: xcode-27
+    timeout-minutes: 180
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Install Rosetta for the x86_64 asset
+        run: |
+          if [ "$(uname -m)" = arm64 ]; then
+            softwareupdate --install-rosetta --agree-to-license
+          fi
+        shell: sh
+
+      - name: Prepare pinned tmux 3.8
+        shell: sh
+        run: |
+          set -eu
+          brew install libevent ncurses utf8proc
+          work=$(mktemp -d)
+          curl --disable --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            --fail --location --connect-timeout 20 --max-time 180 \
+            -o "$work/tmux.tar.gz" https://github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz
+          printf '%s\n' 'e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e  tmux.tar.gz' | (cd "$work" && shasum -a 256 -c -)
+          tar -xzf "$work/tmux.tar.gz" -C "$work"
+          cd "$work/tmux-3.8"
+          PKG_CONFIG_PATH="$(brew --prefix libevent)/lib/pkgconfig:$(brew --prefix ncurses)/lib/pkgconfig:$(brew --prefix utf8proc)/lib/pkgconfig"
+          export PKG_CONFIG_PATH
+          ./configure --prefix="$work/install" --enable-utf8proc --disable-jemalloc
+          make -j4
+          make install
+          printf '%s\n' "$work/install/bin" >> "$GITHUB_PATH"
+
+      - name: Build, test, and check the macOS deployment target
+        run: sh scripts/release-assets.sh macos
+        shell: sh
+
+      - name: Upload the macOS assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: tmux-goto-apple-darwin
+          path: |
+            dist/tmux-goto-aarch64-apple-darwin
+            dist/tmux-goto-x86_64-apple-darwin
+          if-no-files-found: error
+
+  macos-11:
+    if: github.event_name == 'workflow_dispatch' && inputs.validate_macos_11
+    needs: checksums
+    runs-on: [self-hosted, macos-11-controller]
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Download the same assets and checksums
+        uses: actions/download-artifact@v8
+        with:
+          name: release-assets
+          path: dist
+
+      - name: Validate both Apple assets on macOS 11 over SSH
+        run: sh scripts/release-macos-11.sh macos-11
+        shell: sh
+
+  checksums:
+    name: SHA256SUMS
+    needs: [linux, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Record macOS 11 validation coverage
+        env:
+          VALIDATE_MACOS_11: ${{ github.event_name == 'workflow_dispatch' && inputs.validate_macos_11 }}
+        shell: sh
+        run: |
+          if [ "$VALIDATE_MACOS_11" = true ]; then
+            printf '%s\n' 'macOS 11 runtime validation requested; see the optional macos-11 job for its result.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '%s\n' 'macOS 11 runtime remains unverified. Building with deployment target 11.0 does not verify execution on macOS 11.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Download the four release assets
+        uses: actions/download-artifact@v8
+        with:
+          path: artifact-download
+          pattern: tmux-goto-*
+          merge-multiple: true
+
+      - name: Check SHA256SUMS for every asset
+        shell: sh
+        run: |
+          mkdir -p dist
+          find artifact-download -type f -name 'tmux-goto-*' -exec cp {} dist/ \;
+          count=$(find dist -type f -name 'tmux-goto-*' | wc -l | tr -d ' ')
+          test "$count" -eq 4
+          sh scripts/release-assets.sh sums
+
+      - name: Upload the four assets and SHA256SUMS
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-assets
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: checksums
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Verify the tag matches VERSION
+        shell: sh
+        run: |
+          version=$(cat VERSION)
+          test "v$version" = "$GITHUB_REF_NAME"
+
+      - name: Download the four release assets and SHA256SUMS
+        uses: actions/download-artifact@v8
+        with:
+          name: release-assets
+          path: dist
+
+      - name: Recheck SHA256SUMS
+        shell: sh
+        run: sh scripts/release-assets.sh sums
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: sh
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/tmux-goto-aarch64-apple-darwin \
+            dist/tmux-goto-x86_64-apple-darwin \
+            dist/tmux-goto-aarch64-unknown-linux-gnu \
+            dist/tmux-goto-x86_64-unknown-linux-gnu \
+            dist/SHA256SUMS \
+            --verify-tag \
+            --title "tmux-goto $GITHUB_REF_NAME" \
+            --generate-notes
