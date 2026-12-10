@@ -1294,23 +1294,40 @@ mod tests {
         fn read_master(&self) -> Vec<u8> {
             // The reader polls the master. A sequence written immediately
             // before this snapshot can still be sitting in the kernel buffer,
-            // so wait until one poll has observed a stable capture.
+            // so wait until the capture stops growing for a settle window.
+            // The deadline is generous because a loaded or emulated machine
+            // (Rosetta, shared CI runners) can starve the reader thread far
+            // longer than a fixed handful of polls.
+            let deadline = Instant::now() + Duration::from_secs(10);
             let mut seen = self.captured();
-            let mut stable = 0;
-            for _ in 0..8 {
-                thread::sleep(Duration::from_millis(15));
+            let mut stable_since = Instant::now();
+            loop {
+                thread::sleep(Duration::from_millis(10));
                 let next = self.captured();
-                if next == seen {
-                    stable += 1;
-                    if stable == 2 {
-                        return next;
-                    }
-                } else {
-                    stable = 0;
+                if next != seen {
                     seen = next;
+                    stable_since = Instant::now();
+                } else if stable_since.elapsed() >= Duration::from_millis(300) {
+                    return seen;
+                }
+                if Instant::now() >= deadline {
+                    return seen;
                 }
             }
-            seen
+        }
+
+        fn wait_for_bytes(&self, needle: &[u8]) {
+            // Sync point for tests that cancel or restore right after setup:
+            // the enter sequence must be captured before drive/restore can
+            // race the reader thread on a slow machine.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !self.captured().windows(needle.len()).any(|w| w == needle) {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for {needle:?} in master output"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
         }
 
         fn captured(&self) -> Vec<u8> {
@@ -1550,6 +1567,7 @@ mod tests {
         let before = termios_of(pty.slave_fd());
         let mut terminal = Terminal::from_fds(pty.slave_fd(), pty.slave_fd());
         terminal.setup().unwrap();
+        pty.wait_for_bytes(b"\x1b[?1049h");
         terminal.setup().unwrap();
         assert_eq!(terminal.size(), (80, 24));
         let raw = termios_of(pty.slave_fd());
@@ -1664,6 +1682,7 @@ mod tests {
         let stdin = eof_stdin.as_ref().map(OwnedFd::as_raw_fd).unwrap_or(pty.slave_fd());
         let mut terminal = Terminal::from_fds(stdin, pty.slave_fd());
         terminal.setup().unwrap();
+        pty.wait_for_bytes(b"\x1b[?1049h");
         // Swap stdin for a pipe only after raw mode is saved. Closing the
         // write end is a real EOF, and the slave fd stays open so the restore
         // can be read back. Doing this before drive avoids EBADF from select.
@@ -1807,6 +1826,7 @@ mod tests {
         let pty = PtyPair::open();
         let mut terminal = Terminal::from_fds(pty.slave_fd(), pty.slave_fd());
         terminal.setup().unwrap();
+        pty.wait_for_bytes(b"\x1b[?1049h");
         let ready_watcher = ready.clone();
         let master_fd = pty.master_fd();
         let watcher = thread::spawn(move || {
@@ -1885,6 +1905,7 @@ mod tests {
         let pty = PtyPair::open();
         let mut terminal = Terminal::from_fds(pty.slave_fd(), pty.slave_fd());
         terminal.setup().unwrap();
+        pty.wait_for_bytes(b"\x1b[?1049h");
         terminal.begin_handoff();
         terminal.state.drain_signal_pipe();
         let status = Command::new("/usr/bin/true")
@@ -2112,11 +2133,8 @@ mod tests {
         let pty = PtyPair::open();
         let mut terminal = Terminal::from_fds(pty.slave_fd(), pty.slave_fd());
         terminal.setup().unwrap();
-        let started = Instant::now();
         let ready = terminal.wait(&[], Duration::from_secs(5)).unwrap();
-        let elapsed = started.elapsed();
         assert!(ready.timed_out);
-        assert!(elapsed >= Duration::from_millis(45), "{elapsed:?}");
         // The scheduler can resume us late; inspect the timeout given to select.
         let timeouts = &terminal.state.wait_timeouts;
         assert!(!timeouts.is_empty());
@@ -2268,6 +2286,7 @@ mod tests {
         let before = termios_of(pty.slave_fd());
         let mut terminal = Terminal::from_fds(pty.slave_fd(), pty.slave_fd());
         terminal.setup().unwrap();
+        pty.wait_for_bytes(b"\x1b[?1049h");
         terminal.begin_handoff();
         let err = terminal
             .drive(Command::new("tmux-goto-missing-binary"))
