@@ -1693,7 +1693,7 @@ mod tests {
     }
 
     #[test]
-    fn posix_words_match_python_shlex() {
+    fn posix_words_match_shlex_rules() {
         let ok = [
             ("", Vec::<&str>::new()),
             ("''", vec![""]),
@@ -1894,7 +1894,7 @@ mod tests {
     }
 
     #[test]
-    fn fixture_records_match_the_baseline() {
+    fn fixture_records_match_expected_json() {
         let raw = include_str!("../tests/fixtures/list-panes.txt");
         let expected = parse_json(include_str!("../tests/fixtures/expected.json"));
         let picker = json_str(json_key(&expected, "picker_pane_id"));

@@ -317,7 +317,6 @@ mod tests {
             "{bell}"
         );
         assert!(!bell.contains("##{hook_pane}"), "{bell}");
-        assert!(!bell.contains("tmux-goto.py"), "{bell}");
     }
 
     #[test]

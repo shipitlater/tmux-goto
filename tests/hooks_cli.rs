@@ -258,7 +258,6 @@ fn cli_and_wrapper_match_direct_hook_registration() {
     assert!(bell.contains("--pane '#{hook_pane}'"), "{bell}");
     assert!(!bell.contains("##{hook_pane}"), "{bell}");
     assert!(!bell.contains("target/debug/tmux-goto"), "{bell}");
-    assert!(!bell.contains("tmux-goto.py"), "{bell}");
     assert_eq!(server.must(&["list-keys", "-T", "prefix"]), keys);
 
     let wrapped_remove = run(

@@ -611,7 +611,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_utf8_matches_python_replace() {
+    fn invalid_utf8_uses_replacement_rules() {
         let cases: &[(&[u8], &[&str])] = &[
             (b"\xff", &["\u{FFFD}"]),
             (b"\xc3\x28", &["\u{FFFD}", "("]),

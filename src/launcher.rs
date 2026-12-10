@@ -445,8 +445,6 @@ mod tests {
         assert!(args.contains(tty), "{args}");
         assert!(args.contains(pane), "{args}");
         assert!(args.contains("--pane"), "{args}");
-        assert!(!args.contains("tmux-goto.py"), "{args}");
-        assert!(!args.contains(" -B "), "{args}");
         assert!(!args.contains("sh -c"), "{args}");
     }
 

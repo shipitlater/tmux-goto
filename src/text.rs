@@ -205,33 +205,6 @@ mod tests {
         truncate_to_width, truncate_with_ellipsis,
     };
 
-    /// Unicode 16.0.0 baseline. The ICU4X data versions below pin it.
-    const BASELINE_UNICODE: &str = "16.0.0";
-
-    /// ICU4X 2.0 character data is Unicode 16.0.0. Later 2.x releases move to
-    /// Unicode 17 and 18, so the direct crates stay exact-pinned.
-    /// `icu_properties_data` 2.0.1 and `icu_casemap_data` 2.0.0 were generated
-    /// from CLDR 47.0.0 / ICU 77, the Unicode 16.0.0 dataset.
-    const PROPERTIES_CRATE: &str = "icu_properties";
-    const PROPERTIES_VERSION: &str = "2.0.1";
-    const PROPERTIES_DATA_VERSION: &str = "2.0.1";
-    const CASEMAP_CRATE: &str = "icu_casemap";
-    const CASEMAP_VERSION: &str = "2.0.1";
-    const CASEMAP_DATA_VERSION: &str = "2.0.0";
-    const CRATE_UNICODE: &str = "16.0.0";
-
-    #[test]
-    fn unicode_baseline_and_crate_data_versions_are_recorded() {
-        assert_eq!(BASELINE_UNICODE, "16.0.0");
-        assert_eq!(PROPERTIES_CRATE, "icu_properties");
-        assert_eq!(PROPERTIES_VERSION, "2.0.1");
-        assert_eq!(PROPERTIES_DATA_VERSION, "2.0.1");
-        assert_eq!(CASEMAP_CRATE, "icu_casemap");
-        assert_eq!(CASEMAP_VERSION, "2.0.1");
-        assert_eq!(CASEMAP_DATA_VERSION, "2.0.0");
-        assert_eq!(CRATE_UNICODE, BASELINE_UNICODE);
-    }
-
     #[test]
     fn display_width_hangul_combining_ansi_and_paths() {
         assert_eq!(string_width("abc"), 3);

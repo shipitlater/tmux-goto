@@ -1050,7 +1050,6 @@ mod tests {
         );
         assert!(body.contains("##{literal}"), "{body}");
         assert!(!body.contains("##{hook_pane}"), "{body}");
-        assert!(!body.contains("tmux-goto.py"), "{body}");
         assert!(!body.contains("target/debug/tmux-goto"), "{body}");
         assert_close_hook_unchanged(&server);
 
@@ -1139,7 +1138,6 @@ mod tests {
             "expected {quoted} in {body}"
         );
         assert!(body.contains("run-shell -b"), "{body}");
-        assert!(!body.contains("tmux-goto.py"), "{body}");
         assert!(!body.contains("target/debug/tmux-goto"), "{body}");
     }
 

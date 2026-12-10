@@ -11,7 +11,7 @@ name = "handoff-driver"
 path = "tests/support/handoff.rs"
 
 [dependencies]
-# ICU4X 2.0 compiled data is Unicode 16.0.
+# ICU4X 2.0 compiled data is Unicode 16.0 (CLDR 47 / ICU 77 dataset).
 # Later 2.x releases ship Unicode 17 or 18, so the versions stay exact.
 icu_casemap = "=2.0.1"
 icu_properties = "=2.0.1"
