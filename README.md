@@ -19,7 +19,7 @@ When that binary is missing or has a different version, the entry point download
 
 | Platform | Architectures | Minimum environment |
 | --- | --- | --- |
-| macOS | arm64, x86_64 | macOS 11.0 |
+| macOS | arm64, x86_64 | macOS 11.0 deployment target (execution unverified) |
 | Linux | aarch64, x86_64 | glibc 2.28 |
 
 Other platforms and architectures are not downloaded by the bootstrap.
