@@ -12,16 +12,52 @@ use crate::bell::{self, CLOSE_OPTION, CLOSING_OPTION, VISITS_OPTION};
 use crate::focus;
 use crate::tmux::{self, Error};
 
-const WINDOW_HOOKS: &[&str] = &["pane-bell", "pane-exited", "window-pane-changed"];
-const PANE_HOOKS: &[&str] = &["pane-bell", "pane-exited"];
-const SESSION_HOOKS: &[&str] = &[
-    "session-window-changed",
-    "client-session-changed",
-    "client-attached",
-    "after-set-hook",
-    "client-focus-in",
-    "client-focus-out",
-    "client-detached",
+const RESERVED_SUFFIX: &str = "[tmux-goto]";
+
+/// How one hook scope is read: its global table check, its local id list, and
+/// the reserved hook base names it may carry. Pane hooks have no global table.
+struct ScopeSpec {
+    scope: HookScope,
+    global_show: Option<&'static [&'static str]>,
+    list_args: &'static [&'static str],
+    local_show: &'static [&'static str],
+    sigil: char,
+    hooks: &'static [&'static str],
+}
+
+const SCOPES: &[ScopeSpec] = &[
+    ScopeSpec {
+        scope: HookScope::Window,
+        global_show: Some(&["show-options", "-gHw"]),
+        list_args: &["list-windows", "-a", "-F", "#{window_id}"],
+        local_show: &["show-options", "-Hw"],
+        sigil: '@',
+        hooks: &["pane-bell", "pane-exited", "window-pane-changed"],
+    },
+    ScopeSpec {
+        scope: HookScope::Pane,
+        global_show: None,
+        list_args: &["list-panes", "-a", "-F", "#{pane_id}"],
+        local_show: &["show-options", "-Hp"],
+        sigil: '%',
+        hooks: &["pane-bell", "pane-exited"],
+    },
+    ScopeSpec {
+        scope: HookScope::Session,
+        global_show: Some(&["show-options", "-gH"]),
+        list_args: &["list-sessions", "-F", "#{session_id}"],
+        local_show: &["show-options", "-H"],
+        sigil: '$',
+        hooks: &[
+            "session-window-changed",
+            "client-session-changed",
+            "client-attached",
+            "after-set-hook",
+            "client-focus-in",
+            "client-focus-out",
+            "client-detached",
+        ],
+    },
 ];
 
 /// Which hooks CLI outcome the shared success line describes.
@@ -76,7 +112,7 @@ pub fn remove_hooks(socket_path: &str) -> Result<(), Error> {
             commands.extend([
                 "set-hook".to_string(),
                 "-gu".to_string(),
-                format!("{}[tmux-goto]", target.hook),
+                format!("{}{RESERVED_SUFFIX}", target.hook),
             ]);
         } else {
             commands.extend([
@@ -120,9 +156,14 @@ pub fn ensure_picker_close_hook(socket_path: &str) -> Result<(), Error> {
 /// Inherited hooks are not copied. An explicit empty local array is included.
 /// Linked windows and panes are visited once, by id.
 pub fn collect_hook_targets(socket_path: &str) -> Result<Vec<HookTarget>, Error> {
-    let mut names = Vec::with_capacity(WINDOW_HOOKS.len() + SESSION_HOOKS.len());
-    names.extend(WINDOW_HOOKS.iter().copied());
-    names.extend(SESSION_HOOKS.iter().copied());
+    let mut names: Vec<&str> = Vec::new();
+    for spec in SCOPES {
+        for hook in spec.hooks {
+            if !names.contains(hook) {
+                names.push(hook);
+            }
+        }
+    }
     collect_named(socket_path, &names)
 }
 
@@ -173,71 +214,31 @@ fn install_close_boundaries(socket_path: &str) -> Result<(), Error> {
 }
 
 fn collect_named(socket_path: &str, hook_names: &[&str]) -> Result<Vec<HookTarget>, Error> {
-    let window_hooks = filter_hooks(WINDOW_HOOKS, hook_names);
-    let pane_hooks = filter_hooks(PANE_HOOKS, hook_names);
-    let session_hooks = filter_hooks(SESSION_HOOKS, hook_names);
     let mut targets = Vec::new();
-    for hook in &window_hooks {
-        require_hook_table(socket_path, &["show-options", "-gHw"], hook)?;
-        targets.push(HookTarget {
-            scope: HookScope::Global,
-            target: String::new(),
-            hook: (*hook).to_string(),
-        });
-    }
-    for hook in &session_hooks {
-        require_hook_table(socket_path, &["show-options", "-gH"], hook)?;
-        targets.push(HookTarget {
-            scope: HookScope::Global,
-            target: String::new(),
-            hook: (*hook).to_string(),
-        });
-    }
-    if !window_hooks.is_empty() {
-        for window_id in listed_ids(
-            socket_path,
-            &["list-windows", "-a", "-F", "#{window_id}"],
-            '@',
-        )? {
-            for hook in &window_hooks {
-                if explicit_array(
-                    socket_path,
-                    &["show-options", "-Hw", "-t", &window_id],
-                    hook,
-                )? {
-                    targets.push(HookTarget {
-                        scope: HookScope::Window,
-                        target: window_id.clone(),
-                        hook: (*hook).to_string(),
-                    });
-                }
+    for spec in SCOPES {
+        let hooks = filter_hooks(spec.hooks, hook_names);
+        if hooks.is_empty() {
+            continue;
+        }
+        if let Some(global_show) = spec.global_show {
+            for hook in &hooks {
+                require_hook_table(socket_path, global_show, hook)?;
+                targets.push(HookTarget {
+                    scope: HookScope::Global,
+                    target: String::new(),
+                    hook: (*hook).to_string(),
+                });
             }
         }
-    }
-    if !pane_hooks.is_empty() {
-        for pane_id in listed_ids(socket_path, &["list-panes", "-a", "-F", "#{pane_id}"], '%')? {
-            for hook in &pane_hooks {
-                if explicit_array(socket_path, &["show-options", "-Hp", "-t", &pane_id], hook)? {
+        for id in listed_ids(socket_path, spec.list_args, spec.sigil)? {
+            for hook in &hooks {
+                let mut show_args: Vec<&str> = spec.local_show.to_vec();
+                show_args.push("-t");
+                show_args.push(&id);
+                if explicit_array(socket_path, &show_args, hook)? {
                     targets.push(HookTarget {
-                        scope: HookScope::Pane,
-                        target: pane_id.clone(),
-                        hook: (*hook).to_string(),
-                    });
-                }
-            }
-        }
-    }
-    if !session_hooks.is_empty() {
-        for session_id in listed_ids(socket_path, &["list-sessions", "-F", "#{session_id}"], '$')? {
-            for hook in &session_hooks {
-                if explicit_array(
-                    socket_path,
-                    &["show-options", "-H", "-t", &session_id],
-                    hook,
-                )? {
-                    targets.push(HookTarget {
-                        scope: HookScope::Session,
-                        target: session_id.clone(),
+                        scope: spec.scope,
+                        target: id.clone(),
                         hook: (*hook).to_string(),
                     });
                 }
@@ -267,7 +268,7 @@ fn merge_hook_targets_with_binary(
             commands.extend([
                 "set-hook".to_string(),
                 "-g".to_string(),
-                format!("{}[tmux-goto]", target.hook),
+                format!("{}{RESERVED_SUFFIX}", target.hook),
                 body,
             ]);
         } else {
@@ -299,10 +300,10 @@ fn reserved_bodies(
 ) -> Result<Vec<(String, String)>, Error> {
     let mut bodies = Vec::new();
     for (name, body) in bell::state_hooks() {
-        bodies.push((hook_base(name), body));
+        bodies.push((reserved_base(name), body));
     }
     for (name, body) in focus::focus_hooks() {
-        let hook = hook_base(name);
+        let hook = reserved_base(name);
         if let Some((_, existing)) = bodies.iter_mut().find(|(name, _)| name == &hook) {
             existing.push_str(" ; ");
             existing.push_str(&body);
@@ -316,18 +317,15 @@ fn reserved_bodies(
         let (_, body) = bodies
             .iter_mut()
             .find(|(name, _)| name == "pane-bell")
-            .expect("pane-bell body");
+            .ok_or_else(|| Error::Failed("cannot register pane-bell hook".to_string()))?;
         body.push_str("; run-shell -b ");
         body.push_str(&tmux::tmux_quote(&command));
     }
     Ok(bodies)
 }
 
-fn hook_base(name: &str) -> String {
-    name.split_once('[')
-        .map(|(base, _)| base)
-        .unwrap_or(name)
-        .to_string()
+fn reserved_base(name: &str) -> String {
+    name.strip_suffix(RESERVED_SUFFIX).unwrap_or(name).to_string()
 }
 
 /// Shell command run after the bell mark.
@@ -340,9 +338,7 @@ fn sound_shell_command(
     socket_path: &str,
     server_pid: &str,
 ) -> Result<String, Error> {
-    let binary = binary
-        .to_str()
-        .ok_or_else(|| Error::Failed("plugin binary path is not valid UTF-8".to_string()))?;
+    let binary = tmux::path_str(binary)?;
     let mut command = format!(
         "{} sound --socket {} --server-pid {}",
         tmux::shell_quote(binary),
@@ -411,7 +407,7 @@ fn hook_array_visible(
     let result = tmux::run(socket_path, args)?;
     if !result.success() {
         if required {
-            return Err(Error::Failed(detail_or(
+            return Err(Error::Failed(tmux::stderr_detail(
                 &result.stderr,
                 &format!("cannot read {hook}"),
             )));
@@ -479,7 +475,7 @@ fn array_exists_format(target: &HookTarget) -> Result<String, Error> {
 }
 
 fn set_hook_command(target: &HookTarget, body: &str) -> Result<String, Error> {
-    let name = tmux::tmux_quote(&format!("{}[tmux-goto]", target.hook));
+    let name = tmux::tmux_quote(&format!("{}{RESERVED_SUFFIX}", target.hook));
     let quoted = tmux::tmux_quote(body);
     let command = match target.scope {
         HookScope::Window => format!("set-hook -w -t {} {name} {quoted}", target.target),
@@ -496,7 +492,7 @@ fn set_hook_command(target: &HookTarget, body: &str) -> Result<String, Error> {
 }
 
 fn unset_hook_command(target: &HookTarget) -> Result<String, Error> {
-    let name = tmux::tmux_quote(&format!("{}[tmux-goto]", target.hook));
+    let name = tmux::tmux_quote(&format!("{}{RESERVED_SUFFIX}", target.hook));
     let command = match target.scope {
         HookScope::Global => format!("set-hook -gu {name}"),
         HookScope::Window => format!("set-hook -uw -t {} {name}", target.target),
@@ -509,18 +505,9 @@ fn unset_hook_command(target: &HookTarget) -> Result<String, Error> {
 fn tmux_ok(socket_path: &str, args: Vec<String>, message: &str) -> Result<(), Error> {
     let result = tmux::run(socket_path, args)?;
     if !result.success() {
-        return Err(Error::Failed(detail_or(&result.stderr, message)));
+        return Err(Error::Failed(tmux::stderr_detail(&result.stderr, message)));
     }
     Ok(())
-}
-
-fn detail_or(stderr: &str, fallback: &str) -> String {
-    let detail = stderr.trim();
-    if detail.is_empty() {
-        fallback.to_string()
-    } else {
-        detail.to_string()
-    }
 }
 
 #[cfg(test)]

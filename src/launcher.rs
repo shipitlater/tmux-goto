@@ -32,7 +32,10 @@ pub fn modal_geometry(window_width: i32, window_height: i32) -> (i32, i32, i32, 
 /// `#` is not doubled here. Callers that store the command in tmux double
 /// literal hashes, then append the formats that must still expand.
 pub fn open_shell_command(binary: &Path) -> Result<String, Error> {
-    Ok(format!("{} open", tmux::shell_quote(path_str(binary)?)))
+    Ok(format!(
+        "{} open",
+        tmux::shell_quote(tmux::path_str(binary)?)
+    ))
 }
 
 /// Binding stored for the prefix key.
@@ -55,7 +58,7 @@ pub fn open_picker(
     binary: &Path,
     context: Option<&[String; 4]>,
 ) -> Result<(), Error> {
-    let binary = path_str(binary)?.to_string();
+    let binary = tmux::path_str(binary)?.to_string();
     let (client, session, window, pane, width, height) = capture_context(socket_path, context)?;
     let (pane_width, pane_height, pos_x, pos_y) = modal_geometry(width, height);
     let mut args = Vec::new();
@@ -104,7 +107,7 @@ pub fn open_picker(
     ]);
     let created = tmux::run(socket_path, args)?;
     if !created.success() {
-        return Err(Error::failed(detail_or(
+        return Err(Error::failed(tmux::stderr_detail(
             &created.stderr,
             "cannot open the picker",
         )));
@@ -131,7 +134,7 @@ pub fn open_picker(
         ],
     )?;
     if !remain.success() {
-        return Err(Error::failed(detail_or(
+        return Err(Error::failed(tmux::stderr_detail(
             &remain.stderr,
             "cannot set remain-on-exit",
         )));
@@ -154,7 +157,7 @@ fn capture_context(
     );
     let result = tmux::run(socket_path, args)?;
     if !result.success() {
-        return Err(Error::failed(detail_or(
+        return Err(Error::failed(tmux::stderr_detail(
             &result.stderr,
             "cannot capture the client context",
         )));
@@ -192,22 +195,8 @@ fn capture_context(
     Ok((client, session, window, pane, width, height))
 }
 
-fn path_str(path: &Path) -> Result<&str, Error> {
-    path.to_str()
-        .ok_or_else(|| Error::failed("plugin binary path is not valid UTF-8"))
-}
-
 fn is_ascii_digits(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn detail_or(stderr: &str, fallback: &str) -> String {
-    let detail = stderr.trim();
-    if detail.is_empty() {
-        fallback.to_string()
-    } else {
-        detail.to_string()
-    }
 }
 
 #[cfg(test)]

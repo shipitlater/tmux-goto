@@ -27,7 +27,7 @@ use crate::tree::{
     NodeKey, NodeKind, RawPaneRecord, Snapshot, VisibleRow,
 };
 use crate::ui::input::{Event, Key, Mouse};
-use crate::ui::render::{self, fit_viewport, list_height, screen_is_usable, Mode, RenderInput};
+use crate::ui::render::{self, fit_viewport, list_height, screen_is_usable, RenderInput};
 use crate::ui::terminal::{Poll, Terminal, IDLE_WAIT};
 
 /// How often an idle picker reads `@goto-bell-*` options.
@@ -67,6 +67,29 @@ enum Step {
     Continue,
     Exit(i32),
     Handoff,
+}
+
+/// Exclusive picker mode. The event loop owns every transition; the renderer
+/// only draws the variant it is given through [`RenderInput`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    Search {
+        query: String,
+        cursor_chars: usize,
+        saved_key: Option<NodeKey>,
+        saved_scroll: usize,
+    },
+    Rename {
+        target: tmux::RenameTarget,
+        text: String,
+        cursor_chars: usize,
+        selected: bool,
+    },
+    HookMenu {
+        index: usize,
+        message: String,
+    },
 }
 
 struct PickerApp {
@@ -135,7 +158,7 @@ impl PickerApp {
     fn fetch(&mut self) -> Result<(), TmuxError> {
         let shown = tmux::run(&self.socket, ["show-options", "-s"])?;
         if !shown.success() {
-            return Err(TmuxError::failed(command_detail(
+            return Err(TmuxError::failed(tmux::stderr_detail(
                 &shown.stderr,
                 "cannot read bell options",
             )));
@@ -531,7 +554,7 @@ impl PickerApp {
                 let cursor_chars = target.value.chars().count();
                 let text = target.value.clone();
                 self.mode = Mode::Rename {
-                    target: render_target(target),
+                    target,
                     text,
                     cursor_chars,
                     selected: true,
@@ -598,7 +621,7 @@ impl PickerApp {
     /// scroll, and bells, and shows the diagnostic.
     fn save_rename(&mut self) -> Step {
         let (target, value) = match &self.mode {
-            Mode::Rename { target, text, .. } => (storage_target(target), text.clone()),
+            Mode::Rename { target, text, .. } => (target.clone(), text.clone()),
             _ => return Step::Continue,
         };
         match tmux::save_rename(&self.socket, &target, &value) {
@@ -1075,44 +1098,6 @@ fn edit_input(text: &mut String, cursor: &mut usize, name: &str) -> bool {
     text.replace_range(byte_at(start)..byte_at(end), insert);
     *cursor = start + insert.chars().count();
     true
-}
-
-fn render_target(target: tmux::RenameTarget) -> render::RenameTarget {
-    render::RenameTarget {
-        scope: match target.scope {
-            NodeKind::Session => "session",
-            NodeKind::Window => "window",
-            NodeKind::Pane => "pane",
-        }
-        .to_string(),
-        target_id: target.target_id,
-        option: target.option,
-        label: target.label,
-        value: target.value,
-    }
-}
-
-fn storage_target(target: &render::RenameTarget) -> tmux::RenameTarget {
-    tmux::RenameTarget {
-        scope: match target.scope.as_str() {
-            "window" => NodeKind::Window,
-            "pane" => NodeKind::Pane,
-            _ => NodeKind::Session,
-        },
-        target_id: target.target_id.clone(),
-        option: target.option.clone(),
-        label: target.label.clone(),
-        value: target.value.clone(),
-    }
-}
-
-fn command_detail(stderr: &str, fallback: &str) -> String {
-    let detail = stderr.trim();
-    if detail.is_empty() {
-        fallback.to_string()
-    } else {
-        detail.to_string()
-    }
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::io;
 use std::marker::PhantomData;
+use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 
 use crate::config::{self, ConfigError, NameSettings};
@@ -138,6 +139,12 @@ pub fn shell_quote(value: &str) -> String {
 ///
 /// Double quotes still expand `$` and a leading `~`. A raw newline also
 /// consumes following whitespace, so those characters are escaped.
+/// Plugin binary path as text, for quoting into stored commands.
+pub(crate) fn path_str(path: &Path) -> Result<&str, Error> {
+    path.to_str()
+        .ok_or_else(|| Error::failed("plugin binary path is not valid UTF-8"))
+}
+
 pub fn tmux_quote(value: &str) -> String {
     let mut quoted = String::with_capacity(value.len() + 2);
     quoted.push('"');
@@ -198,7 +205,7 @@ pub fn read_server_pid(socket_path: &str) -> Result<String, Error> {
     if result.success() && !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()) {
         return Ok(pid.to_string());
     }
-    Err(Error::failed(failure_detail(
+    Err(Error::failed(stderr_detail(
         &result.stderr,
         "cannot read the tmux server PID",
     )))
@@ -223,7 +230,7 @@ pub fn set_picker_border(socket_path: &str, pane_id: &str) -> Result<(), Error> 
         ],
     )?;
     if !result.success() {
-        return Err(Error::failed(failure_detail(
+        return Err(Error::failed(stderr_detail(
             &result.stderr,
             "cannot set the picker border",
         )));
@@ -337,14 +344,14 @@ fn wanted_pane_id(expected: &str, target: &str) -> String {
     } else {
         expected.to_string()
     };
-    if is_percent_id(&wanted) {
+    if is_pane_id(&wanted) {
         wanted
     } else {
         String::new()
     }
 }
 
-fn is_percent_id(value: &str) -> bool {
+pub(crate) fn is_pane_id(value: &str) -> bool {
     let Some(digits) = value.strip_prefix('%') else {
         return false;
     };
@@ -596,7 +603,7 @@ pub fn read_rename_target(
     };
     let result = run(socket_path, args)?;
     if !result.success() {
-        return Err(Error::failed(failure_detail(
+        return Err(Error::failed(stderr_detail(
             &result.stderr,
             "The rename target no longer exists.",
         )));
@@ -658,7 +665,7 @@ pub fn save_rename(socket_path: &str, target: &RenameTarget, value: &str) -> Res
         .join(" ");
     let result = run(socket_path, ["if-shell", "-F", "1", command.as_str(), ""])?;
     if !result.success() {
-        return Err(Error::failed(failure_detail(
+        return Err(Error::failed(stderr_detail(
             &result.stderr,
             "Could not rename the selected target.",
         )));
@@ -684,7 +691,8 @@ fn kind_name(kind: NodeKind) -> &'static str {
     }
 }
 
-fn failure_detail(stderr: &str, fallback: &str) -> String {
+/// Trimmed stderr, or `fallback` when stderr has no text.
+pub(crate) fn stderr_detail(stderr: &str, fallback: &str) -> String {
     let detail = stderr.trim();
     if detail.is_empty() {
         fallback.to_string()

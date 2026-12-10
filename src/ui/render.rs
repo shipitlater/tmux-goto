@@ -10,7 +10,8 @@ use crate::text::{
     abbreviate_path, char_width, format_title_display, sanitize_text, string_width,
     truncate_to_width, truncate_with_ellipsis,
 };
-use crate::tree::{full_tree_rows, Node, NodeKey, NodeKind, VisibleRow};
+use crate::tree::{full_tree_rows, Node, NodeKind, VisibleRow};
+use crate::ui::app::Mode;
 
 pub const MIN_COLUMNS: i32 = 40;
 pub const MIN_ROWS: i32 = 10;
@@ -24,43 +25,6 @@ const EMPTY_MATCHES: &str = "  No matches";
 const BELL_MARK: &str = "[!]";
 const BELL_DETAIL: &str = "Bell: pending";
 const PATH_GAP: usize = 5;
-
-/// One live name-storage location. The renderer reads `label` only.
-///
-/// Looking up and saving the option are separate steps.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RenameTarget {
-    pub scope: String,
-    pub target_id: String,
-    pub option: String,
-    pub label: String,
-    pub value: String,
-}
-
-/// Exclusive picker mode. Rendering draws the variant it is given.
-///
-/// `Search.saved_key` and `Search.saved_scroll` are kept for the event loop.
-/// This module does not read them.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Mode {
-    Normal,
-    Search {
-        query: String,
-        cursor_chars: usize,
-        saved_key: Option<NodeKey>,
-        saved_scroll: usize,
-    },
-    Rename {
-        target: RenameTarget,
-        text: String,
-        cursor_chars: usize,
-        selected: bool,
-    },
-    HookMenu {
-        index: usize,
-        message: String,
-    },
-}
 
 /// True when the tty is large enough to draw the picker.
 pub fn screen_is_usable(columns: i32, rows: i32) -> bool {
@@ -559,9 +523,10 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        fit_viewport, render_screen, screen_is_usable, Mode, RenameTarget, RenderInput,
-        MIN_COLUMNS, MIN_ROWS,
+        fit_viewport, render_screen, screen_is_usable, RenderInput, MIN_COLUMNS, MIN_ROWS,
     };
+    use crate::tmux::RenameTarget;
+    use crate::ui::app::Mode;
     use crate::text::string_width;
     use crate::tree::{build_snapshot, Node, NodeKey, NodeKind, RawPaneRecord, VisibleRow};
 
@@ -669,7 +634,7 @@ mod tests {
     fn renaming(text: &str, cursor: usize) -> Mode {
         Mode::Rename {
             target: RenameTarget {
-                scope: "pane".to_string(),
+                scope: NodeKind::Pane,
                 target_id: "%1".to_string(),
                 option: "@label".to_string(),
                 label: "Pane option @label".to_string(),

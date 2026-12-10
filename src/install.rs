@@ -49,7 +49,7 @@ pub fn initialize_plugin(socket_path: &str, binary: &Path, deferred: bool) -> Re
 pub fn deferred_install_command(binary: &Path) -> Result<String, Error> {
     let command = format!(
         "{} finish-install >/dev/null 2>&1",
-        tmux::shell_quote(path_str(binary)?)
+        tmux::shell_quote(tmux::path_str(binary)?)
     );
     Ok(command.replace('#', "##"))
 }
@@ -58,7 +58,7 @@ fn schedule_window_install(socket_path: &str, binary: &Path) -> Result<(), Error
     let command = deferred_install_command(binary)?;
     let result = tmux::run(socket_path, ["run-shell", "-b", command.as_str()])?;
     if !result.success() {
-        return Err(Error::failed(detail_or(
+        return Err(Error::failed(tmux::stderr_detail(
             &result.stderr,
             "cannot schedule the picker install",
         )));
@@ -231,20 +231,6 @@ fn bind_picker(socket_path: &str, key: &str, binary: &Path) -> Result<(), Error>
         return Err(Error::failed(err.to_string()));
     }
     Ok(())
-}
-
-fn path_str(path: &Path) -> Result<&str, Error> {
-    path.to_str()
-        .ok_or_else(|| Error::failed("plugin binary path is not valid UTF-8"))
-}
-
-fn detail_or(stderr: &str, fallback: &str) -> String {
-    let detail = stderr.trim();
-    if detail.is_empty() {
-        fallback.to_string()
-    } else {
-        detail.to_string()
-    }
 }
 
 #[cfg(test)]

@@ -101,13 +101,10 @@ pub fn read_global_user_option(
         Err(err) => return Err(ConfigError::new(err.to_string())),
     };
     if !result.success() {
-        let detail = result.stderr.trim();
-        let message = if detail.is_empty() {
-            format!("cannot read {name}")
-        } else {
-            detail.to_string()
-        };
-        return Err(ConfigError::new(message));
+        return Err(ConfigError::new(tmux::stderr_detail(
+            &result.stderr,
+            &format!("cannot read {name}"),
+        )));
     }
     Ok(decode_option(&result.stdout))
 }

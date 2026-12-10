@@ -120,7 +120,7 @@ pub fn orphan_cleanup_argv<'a>(
 ) -> Result<Vec<String>, Error> {
     let mut commands = Vec::new();
     for pane_id in pane_ids {
-        if !is_pane_id(pane_id) {
+        if !tmux::is_pane_id(pane_id) {
             return Err(Error::Failed(format!("invalid pane id: {pane_id}")));
         }
         if !commands.is_empty() {
@@ -149,7 +149,7 @@ pub fn cleanup_orphan_bells(socket_path: &str, pane_ids: Option<&[&str]>) -> Res
         None => {
             let result = tmux::run(socket_path, ["show-options", "-s"])?;
             if !result.success() {
-                return Err(Error::Failed(detail_or(
+                return Err(Error::Failed(tmux::stderr_detail(
                     &result.stderr,
                     "cannot read bell options",
                 )));
@@ -163,7 +163,7 @@ pub fn cleanup_orphan_bells(socket_path: &str, pane_ids: Option<&[&str]>) -> Res
     }
     let result = tmux::run(socket_path, argv)?;
     if !result.success() {
-        return Err(Error::Failed(detail_or(
+        return Err(Error::Failed(tmux::stderr_detail(
             &result.stderr,
             "cannot clean orphan bells",
         )));
@@ -272,7 +272,7 @@ pub fn clear_focused_pane_bell(socket_path: &str, pane_id: &str) -> Result<bool,
     if pane_id.is_empty() {
         return Ok(false);
     }
-    if !is_pane_id(pane_id) {
+    if !tmux::is_pane_id(pane_id) {
         return Err(Error::Failed("invalid bell pane ID".to_string()));
     }
     if !focus::pane_has_focused_client(socket_path, pane_id) {
@@ -312,26 +312,10 @@ fn exists_format(pane_id: &str) -> String {
 
 fn bell_pane_from_name(name: &str) -> Option<&str> {
     let pane_id = name.strip_prefix(BELL_PREFIX)?;
-    if is_pane_id(pane_id) {
+    if tmux::is_pane_id(pane_id) {
         Some(pane_id)
     } else {
         None
-    }
-}
-
-fn is_pane_id(value: &str) -> bool {
-    let Some(digits) = value.strip_prefix('%') else {
-        return false;
-    };
-    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn detail_or(stderr: &str, fallback: &str) -> String {
-    let detail = stderr.trim();
-    if detail.is_empty() {
-        fallback.to_string()
-    } else {
-        detail.to_string()
     }
 }
 

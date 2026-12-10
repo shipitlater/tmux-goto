@@ -111,7 +111,7 @@ fn parse_args(args: &[String]) -> Result<SoundArgs, CommandError> {
 }
 
 fn play_sound(socket: &str, server_pid: &str, pane: &str) -> Result<(), String> {
-    if !pane.is_empty() && !is_pane_id(pane) {
+    if !pane.is_empty() && !tmux::is_pane_id(pane) {
         return Err("invalid bell pane ID".to_string());
     }
     let server_socket = require_server(socket, server_pid)?;
@@ -506,13 +506,6 @@ fn can_execute(path: &Path) -> bool {
         return false;
     };
     unsafe { libc::access(bytes.as_ptr(), libc::X_OK) == 0 }
-}
-
-fn is_pane_id(value: &str) -> bool {
-    let Some(digits) = value.strip_prefix('%') else {
-        return false;
-    };
-    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 struct ExitNow;

@@ -35,7 +35,7 @@ pub fn focus_hooks() -> Vec<(&'static str, String)> {
 pub fn clear_focus_state(socket_path: &str) -> Result<(), Error> {
     let listed = tmux::run(socket_path, ["show-options", "-s", "-F", "#{option_name}"])?;
     if !listed.success() {
-        return Err(Error::Failed(detail_or(
+        return Err(Error::Failed(tmux::stderr_detail(
             &listed.stderr,
             "cannot read focus state",
         )));
@@ -56,7 +56,7 @@ pub fn clear_focus_state(socket_path: &str) -> Result<(), Error> {
     }
     let result = tmux::run(socket_path, commands)?;
     if !result.success() {
-        return Err(Error::Failed(detail_or(
+        return Err(Error::Failed(tmux::stderr_detail(
             &result.stderr,
             "cannot clear focus state",
         )));
@@ -164,15 +164,6 @@ fn is_attachment_identity(value: &str) -> bool {
         && !created.is_empty()
         && pid.bytes().all(|byte| byte.is_ascii_digit())
         && created.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn detail_or(stderr: &str, fallback: &str) -> String {
-    let detail = stderr.trim();
-    if detail.is_empty() {
-        fallback.to_string()
-    } else {
-        detail.to_string()
-    }
 }
 
 #[cfg(test)]
